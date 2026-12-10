@@ -1,0 +1,19 @@
+{
+  "name": "solar-sandbox",
+  "productName": "Solar Sandbox",
+  "version": "0.18.1",
+  "description": "Symulator Uk\u0142adu S\u0142onecznego w skali 1:1",
+  "main": "main.js",
+  "scripts": {
+    "start": "electron .",
+    "pack:win": "electron-packager . \"Solar Sandbox\" --platform=win32 --arch=x64 --out=dist --overwrite --icon=build/icon.ico --ignore=^/dist --ignore=^/tools --ignore=^/build --ignore=^/node_modules --ignore=\\.zip$"
+  },
+  "dependencies": {
+    "three": "0.170.0",
+    "astronomy-engine": "2.1.19"
+  },
+  "devDependencies": {
+    "electron": "38.4.0",
+    "@electron/packager": "18.3.6"
+  }
+}

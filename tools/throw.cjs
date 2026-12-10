@@ -1,0 +1,23 @@
+const { chromium } = require('playwright');
+(async () => {
+  const browser = await chromium.launch({ args: ['--use-angle=swiftshader', '--enable-unsafe-swiftshader'] });
+  const page = await browser.newPage({ viewport: { width: 1500, height: 880 } });
+  page.on('pageerror', e => console.log('pageerror:', e.message));
+  await page.goto('http://localhost:8123/index.html');
+  await page.waitForTimeout(5000);
+  await page.evaluate(() => { __solaris.cam.distT = 1.2e6; __solaris.cam.elT = 1.2; });
+  await page.waitForTimeout(3000);
+  await page.click('#throwBtn');
+  await page.selectOption('#preset', 'jupiter');
+  await page.mouse.move(950, 440); await page.mouse.down();
+  await page.mouse.move(950, 300, { steps: 8 });
+  await page.screenshot({ path: '/tmp/claude-0/shots/throw-drag.png' });
+  await page.mouse.up();
+  await page.waitForTimeout(500);
+  console.log(await page.evaluate(() => __solaris.sim.bodies.length + ' ' + document.getElementById('toast').textContent));
+  await page.evaluate(() => __solaris.setWarp(6));
+  await page.waitForTimeout(6000);
+  await page.screenshot({ path: '/tmp/claude-0/shots/throw-after.png' });
+  console.log(await page.evaluate(() => __solaris.sim.bodies.length + ' ' + document.getElementById('toast').textContent));
+  await browser.close();
+})();

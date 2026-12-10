@@ -1,0 +1,340 @@
+<!doctype html>
+<html lang="pl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Solar Sandbox</title>
+<link rel="icon" href="icon.png">
+<link rel="stylesheet" href="css/style.css">
+<script type="importmap">
+{ "imports": { "three": "./vendor/three.module.js", "three/addons/": "./vendor/addons/" } }
+</script>
+</head>
+<body>
+<canvas id="view"></canvas>
+<div id="labels"></div>
+
+<header id="titlebar">
+  <div class="tb-brand"><img src="icon.png" alt=""><span>Solar Sandbox</span></div>
+  <nav class="tb-actions">
+    <button data-act="undo" title="Cofnij (Ctrl+Z)"><svg viewBox="0 0 24 24"><path d="M9 14 4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11"/></svg></button>
+    <button data-act="redo" title="Ponów (Ctrl+Y)"><svg viewBox="0 0 24 24"><path d="m15 14 5-5-5-5"/><path d="M20 9H9.5a5.5 5.5 0 0 0 0 11H13"/></svg></button>
+    <span class="sep"></span>
+    <button data-act="save" title="Zapisz symulację (Ctrl+S)"><svg viewBox="0 0 24 24"><path d="M5 3h11l3 3v15H5z"/><path d="M8 3v6h7V3M8 21v-7h8v7"/></svg></button>
+    <button data-act="open" title="Wczytaj symulację (Ctrl+O)"><svg viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg></button>
+    <button data-act="shot" title="Zrzut ekranu (F2)"><svg viewBox="0 0 24 24"><path d="M4 8h3l2-3h6l2 3h3v11H4z"/><circle cx="12" cy="13" r="3.5"/></svg></button>
+    <span class="sep"></span>
+    <button data-act="fly" title="Lot swobodny (V)"><svg viewBox="0 0 24 24"><path d="M12 2.5c3 2.5 4.5 6 4.5 10.5l-2 3h-5l-2-3C7.5 8.5 9 5 12 2.5z"/><circle cx="12" cy="10" r="1.8"/><path d="M9.5 16 7 20l3-1.2M14.5 16l2.5 4-3-1.2"/></svg></button>
+    <button data-act="walk" title="Stań na powierzchni Ziemi"><svg viewBox="0 0 24 24"><circle cx="12" cy="4.5" r="2"/><path d="M12 7v7M8.5 10.5 12 9l3.5 1.5M12 14l-3 6.5M12 14l3 6.5"/><path d="M3 21h18"/></svg></button>
+    <button data-act="real" title="Prawdziwy Układ Słoneczny: usuń wszystko, co dodane lub zmienione, i wróć do dzisiejszego stanu (Ctrl+Z cofa)"><i data-icon="restore"></i></button>
+    <button data-act="lock" title="Zablokuj lub odblokuj przesuwanie paneli"><i data-icon="unlock"></i></button>
+    <button data-act="layout" title="Tryb układania okien: przesuń i zmień rozmiar paneli (zapisuje się)"><i data-icon="layout"></i></button>
+    <button data-act="ui" title="Ukryj interfejs (H)"><svg viewBox="0 0 24 24"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg></button>
+    <button data-act="full" title="Pełny ekran (F11)"><svg viewBox="0 0 24 24"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg></button>
+    <button data-act="settings" title="Ustawienia"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg></button>
+    <button data-act="help" title="Skróty klawiszowe (F1)"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M9.5 9.5a2.5 2.5 0 1 1 3.5 2.3c-.6.3-1 .9-1 1.6v.6M12 17.5v.01"/></svg></button>
+  </nav>
+  <div class="tb-drag"></div>
+</header>
+
+<aside id="left" class="panel">
+  <div class="panel-head"><h3>Obiekty</h3><span id="bodyCount" class="pill"></span></div>
+  <input id="search" type="search" placeholder="Szukaj…" spellcheck="false">
+  <ul id="bodyList"></ul>
+</aside>
+
+<div id="placeChip" class="panel"><span class="orb"></span><span class="pc-tx">Stawianie: <b></b></span><span class="dim">klik lub przeciągnij · Esc</span><button class="icon-btn" id="placeCancel" title="Przestań stawiać (Esc)"><i data-icon="close"></i></button></div>
+
+<aside id="right" class="panel">
+  <div class="tabs">
+    <button data-tab="obj" class="active">Obiekt</button>
+    <button data-tab="add">Dodaj</button>
+    <button data-tab="cat">Katalog</button>
+    <button data-tab="scen">Scenariusze</button>
+    <button data-tab="trip">Podróże</button>
+    <button data-tab="view">Widok</button>
+  </div>
+
+  <section data-pane="obj" class="pane active">
+    <div class="obj-head">
+      <div><div id="infoType" class="kicker"></div><input id="nameInput" class="name-input" spellcheck="false"></div>
+      <button id="followBtn" class="icon-btn" title="Skup kamerę na obiekcie (F)"><i data-icon="target"></i></button>
+    </div>
+    <table id="infoRows"></table>
+    <h4>Właściwości <span class="dim h4note">suwaki działają na żywo</span></h4>
+    <div class="field"><label>Masa</label>
+      <div class="row"><input id="massInput" type="text"><span class="unit">kg</span></div>
+      <div class="live"><span>÷100</span><input id="massLive" type="range" min="-2" max="2" step="0.005" value="0"><span>×100</span><b id="massLiveVal"></b></div>
+      <div class="chips"><button data-mass="0.1">×0,1</button><button data-mass="0.5">×0,5</button><button data-mass="2">×2</button><button data-mass="10">×10</button><button data-mass="80">×80</button></div>
+    </div>
+    <div class="field"><label>Promień</label>
+      <div class="row"><input id="radiusInput" type="text"><span class="unit">km</span></div>
+      <div class="live"><span>÷10</span><input id="radiusLive" type="range" min="-1" max="1" step="0.005" value="0"><span>×10</span><b id="radiusLiveVal"></b></div>
+      <div class="chips"><button data-rad="0.5">×0,5</button><button data-rad="2">×2</button></div>
+    </div>
+    <div class="field"><label>Prędkość <span id="velRef" class="dim"></span></label>
+      <div class="row"><input id="velInput" type="text"><span class="unit">km/s</span></div>
+      <div class="live"><span>÷4</span><input id="velLive" type="range" min="-0.602" max="0.602" step="0.002" value="0"><span>×4</span><b id="velLiveVal"></b></div>
+      <div class="chips"><button data-vel="stop">Zatrzymaj</button><button data-vel="rev">Odwróć</button><button data-vel="0.5">×0,5</button><button data-vel="1.5">×1,5</button><button data-vel="circ">Orbita kołowa</button></div>
+    </div>
+    <h4>Wygląd</h4>
+    <div class="field"><label>Kolor trajektorii i śladu</label><div id="styleSwatches"></div></div>
+    <label class="switch"><span>Pokaż orbitę</span><input id="stOrbit" type="checkbox" checked></label>
+    <label class="switch"><span>Pokaż ślad ruchu</span><input id="stTrail" type="checkbox" checked></label>
+    <label class="switch"><span>Pokaż etykietę</span><input id="stLabel" type="checkbox" checked></label>
+    <h4>Akcje</h4>
+    <div class="actions">
+      <button id="toStarBtn" class="act" title="Zapal syntezę jądrową: obiekt staje się gwiazdą"><i data-icon="star"></i><span>Gwiazda</span></button>
+      <button id="toBHBtn" class="act" title="Zapadnięcie do czarnej dziury o tej samej masie"><i data-icon="hole"></i><span>Czarna dziura</span></button>
+      <button id="dupBtn" class="act" title="Duplikuj obiekt (Ctrl+D)"><i data-icon="copy"></i><span>Duplikuj</span></button>
+      <button id="deleteBtn" class="act danger" title="Usuń obiekt (Del)"><i data-icon="trash"></i><span>Usuń</span></button>
+    </div>
+  </section>
+
+  <section data-pane="add" class="pane">
+    <p class="hint">Wybierz obiekt, potem kliknij i przeciągnij w widoku. Strzałka to prędkość względem obserwowanego ciała, a jej długość równa odległości od niego daje prędkość orbity kołowej.</p>
+    <div id="presetGrid" class="grid"></div>
+    <div class="field"><label>Mnożnik masy</label><div class="row"><input id="massMult" type="number" value="1" min="0.0001" step="any"></div></div>
+    <label class="switch"><span>Orbita kołowa wokół obserwowanego ciała</span><input id="circular" type="checkbox"></label>
+    <button id="throwBtn" class="primary" title="Tryb rzucania (B)"><i data-icon="throw"></i><span>Tryb rzucania</span></button>
+  </section>
+
+  <section data-pane="cat" class="pane">
+    <input id="catSearch" type="search" placeholder="Szukaj gwiazdy lub planety…" spellcheck="false">
+    <div class="seg" id="catFilter"><button data-f="all" class="active">Wszystkie</button><button data-f="star">Gwiazdy</button><button data-f="planet">Planety</button><button data-f="exotic">Dziwne</button><button data-f="bh" title="Czarne dziury">Dziury</button><button data-f="small" title="Planetoidy, komety i obiekty Pasa Kuipera">Małe</button><button data-f="probe">Sondy</button></div>
+    <div id="catList"></div>
+    <div id="catDetail"></div>
+  </section>
+
+  <section data-pane="scen" class="pane">
+    <h4>Moje scenariusze</h4>
+    <div class="myscen-new">
+      <input id="myScenName" type="text" maxlength="60" placeholder="Nazwa, np. Ziemia z dwoma księżycami">
+      <textarea id="myScenDesc" rows="2" maxlength="300" placeholder="Opis (opcjonalnie)"></textarea>
+      <button id="myScenSave" class="primary">Zapisz obecny stan jako scenariusz</button>
+      <p class="hint">Zapisuje wszystkie obiekty, ich prędkości, datę, prędkość czasu i ustawienie kamery. Zbuduj układ w zakładce Dodaj albo Katalog i zapisz go tutaj.</p>
+    </div>
+    <div id="myScenList"></div>
+    <div class="chips"><button id="myScenImport" class="ghost">Wczytaj scenariusz z pliku…</button></div>
+    <input id="myScenFile" type="file" accept=".json,application/json" hidden>
+    <h4>Gotowe scenariusze</h4>
+    <p class="hint">Każdy scenariusz startuje od dzisiejszego układu. Wrócisz do poprzedniego stanu przez Ctrl+Z.</p>
+    <div id="scenList"></div>
+  </section>
+
+  <section data-pane="trip" class="pane">
+    <p class="hint">Wybierz cel. Autopilot obróci kamerę, rozpędzi się i wyhamuje przy celu. Prędkość zmieniasz suwakiem albo klawiszami 1–9. Kółkiem oddalasz kamerę od statku i widzisz trajektorię, myszą się rozglądasz. W/S/A/D przejmuje stery.</p>
+    <input id="tripSearch" type="search" placeholder="Szukaj gwiazdy, galaktyki, gromady…" spellcheck="false">
+    <div class="seg" id="tripFilter"><button data-f="stars" class="active">Gwiazdy</button><button data-f="planets">Z planetami</button><button data-f="cosmic">Galaktyki i dalej</button></div>
+    <div id="tripList"></div>
+    <div id="tripDetail"></div>
+    <h4>Prędkość podróży</h4>
+    <div class="trip-speed"><input type="range" id="tripSpeed" min="0" max="26" step="0.01" title="Prędkość autopilota (skala logarytmiczna)"><span id="tripSpeedVal" class="dim"></span></div>
+    <div class="chips" id="tripPresets"></div>
+    <h4>Skala widoku</h4>
+    <p class="hint">Kamera oddala się wokół Słońca. Kółko myszy też oddala bez ograniczeń, coraz szybciej w miarę oddalania.</p>
+    <div class="chips" id="scaleBtns"></div>
+  </section>
+
+  <section data-pane="view" class="pane">
+    <h4>Kamera</h4>
+    <div class="field"><label>Szybkość przybliżania i oddalania (kółko) <span id="viewZoomVal" class="dim">1×</span></label><input id="viewZoom" type="range" min="-1" max="1" step="0.02" value="0"></div>
+    <h4>Nakładki</h4>
+    <label class="switch" title="Orbity (O)"><span>Orbity</span><input id="optOrbits" type="checkbox" checked></label>
+    <label class="switch" title="Ślady ruchu (T)"><span>Ślady ruchu</span><input id="optTrails" type="checkbox" checked></label>
+    <label class="switch" title="Etykiety (L)"><span>Etykiety</span><input id="optLabels" type="checkbox" checked></label>
+    <label class="switch" title="Siatka grawitacji (G)"><span>Siatka grawitacji</span><input id="optGrid" type="checkbox"></label>
+    <label class="switch"><span>Trajektorie sond kosmicznych</span><input id="optProbePaths" type="checkbox" checked></label>
+    <label class="switch"><span>Pas planetoid i Trojańczycy</span><input id="optBelt" type="checkbox" checked></label>
+    <label class="switch"><span>Pas Kuipera</span><input id="optKuiper" type="checkbox" checked></label>
+    <label class="switch"><span>Orbity i etykiety małych ciał</span><input id="optSmallOrbits" type="checkbox"></label>
+    <h4>Narzędzia</h4>
+    <label class="switch" title="Przewidywany tor obiektu w centrum widoku i ostrzeżenie o zderzeniu (P)"><span>Przewidywanie toru i zderzeń</span><input id="optPredict" type="checkbox" checked></label>
+    <label class="switch" title="Ekosfera wokół gwiazd: tam woda może być ciekła (J)"><span>Strefy życia (ekosfery)</span><input id="optHZ" type="checkbox"></label>
+    <label class="switch" title="Sfera Hilla (niebieska) i granica Roche'a (czerwona) obiektu w centrum (U)"><span>Sfera Hilla i granica Roche'a</span><input id="optHill" type="checkbox"></label>
+    <label class="switch" title="Prędkość (niebieska strzałka) i przyspieszenie grawitacyjne (pomarańczowa) (K)"><span>Wektory prędkości i grawitacji</span><input id="optVectors" type="checkbox"></label>
+    <label class="switch" title="Zaznacz dwa obiekty (Ctrl+klik), aby zmierzyć odległość"><span>Linijka między dwoma zaznaczonymi</span><input id="optRuler" type="checkbox" checked></label>
+    <h4>Fizyka</h4>
+    <label class="switch"><span>Zderzenia i odłamki</span><input id="optColl" type="checkbox" checked></label>
+    <label class="switch"><span>Rozrywanie pływowe (granica Roche'a)</span><input id="optTidal" type="checkbox" checked></label>
+    <div class="field"><label>Dokładność</label>
+      <select id="precision">
+        <option value="60">bardzo wysoka (krok ≤ 1 min)</option>
+        <option value="240" selected>wysoka (krok ≤ 4 min)</option>
+        <option value="1200">średnia (krok ≤ 20 min)</option>
+        <option value="7200">niska (krok ≤ 2 h)</option>
+      </select></div>
+    <h4>Grafika</h4>
+    <label class="switch"><span>Poświata (bloom)</span><input id="optBloom" type="checkbox" checked></label>
+    <label class="switch"><span>Flara obiektywu</span><input id="optFlare" type="checkbox" checked></label>
+    <label class="switch"><span>Rozpraszanie w atmosferach</span><input id="optAtmo" type="checkbox" checked></label>
+    <label class="switch"><span>Zaćmienia i cienie pierścieni</span><input id="optShadows" type="checkbox" checked></label>
+    <div class="field"><label>Przesadzenie rzeźby terenu <span id="reliefVal" class="dim">2×</span></label><input id="relief" type="range" min="1" max="10" step="0.5" value="2"></div>
+    <div class="field"><label>Jasność gwiazd tła</label><input id="starBright" type="range" min="0" max="2" step="0.05" value="1"></div>
+    <div class="field"><label>Ekspozycja</label><input id="exposure" type="range" min="0.3" max="2.5" step="0.05" value="1"></div>
+    <div class="field"><label>Rozdzielczość renderowania</label>
+      <select id="pixelRatio"><option value="0.75">75%</option><option value="1" selected>100%</option><option value="1.5">150%</option><option value="2">200% (5K na ekranie 2,5K)</option></select></div>
+    <h4>Ziemia z bliska</h4>
+    <label class="switch"><span>Zdjęcia satelitarne i rzeźba terenu z internetu</span><input id="optTiles" type="checkbox" checked></label>
+    <div class="field"><label>Źródło zdjęć</label>
+      <select id="tileProvider"><option value="esri" selected>Esri World Imagery (najostrzejsze, do ~0,5 m)</option><option value="eox">Sentinel-2 cloudless (10 m, bez chmur)</option></select></div>
+    <p class="hint">Przy zbliżeniu do Ziemi aplikacja dociąga kafelki zdjęć satelitarnych i wysokości terenu (AWS Terrain Tiles) i zapisuje je na dysku, więc drugie odwiedziny działają szybciej. Na powierzchni staniesz przyciskiem z ludzikiem na górnym pasku albo prawym klikiem na Ziemi.</p>
+    <h4>Tekstury</h4>
+    <div id="hdBox">
+      <p class="hint" id="hdStatus">Wbudowane: 2K–8K. Możesz dobrać tekstury 8K planet z Solar System Scope.</p>
+      <button id="hdBtn" class="wide-btn"><i data-icon="download"></i><span>Pobierz tekstury 8K (~180 MB)</span></button>
+      <div id="hdBar" class="bar"><i></i></div>
+    </div>
+  </section>
+</aside>
+
+<div id="timebar" class="panel">
+  <button class="clock" id="clockBtn" title="Kliknij, aby wybrać datę i godzinę"><div id="date">—</div><div id="time"></div></button>
+  <div class="tctl">
+    <button id="jumpBack" class="icon-btn" title="Skok wstecz o wybrany czas (Shift+klik: o rok)"><i data-icon="back"></i></button>
+    <button id="reverseBtn" class="icon-btn" title="Odwróć bieg czasu (R)"><i data-icon="reverse"></i></button>
+    <button id="pauseBtn" class="play" title="Pauza / wznów (spacja)"><i data-icon="pause"></i></button>
+    <button id="jumpFwd" class="icon-btn" title="Skok naprzód o wybrany czas (Shift+klik: o rok)"><i data-icon="fwd"></i></button>
+  </div>
+  <div class="warpbox">
+    <div class="warp-top">
+      <span class="lbl">Prędkość czasu</span>
+      <button id="warpLabel" class="val-btn" title="Kliknij, aby wpisać dokładną prędkość"></button>
+      <span id="rate"></span>
+    </div>
+    <div class="slider-row">
+      <button class="step" id="warpDown" title="Wolniej (−)">−</button>
+      <input id="warpSlider" type="range" min="0" max="1000" value="500" title="Przeciągnij lub użyj kółka myszy nad suwakiem">
+      <button class="step" id="warpUp" title="Szybciej (+)">+</button>
+    </div>
+    <div class="chips tiny" id="warpChips"></div>
+    <div id="warpEdit" class="pop-edit">
+      <input id="warpNum" type="number" min="0" step="any">
+      <select id="warpUnit"><option value="1">s</option><option value="60">min</option><option value="3600">godz.</option><option value="86400" selected>dni</option><option value="604800">tyg.</option><option value="2629800">mies.</option><option value="31557600">lat</option></select>
+      <span class="dim">na sekundę</span>
+      <button id="warpSet" class="primary">Ustaw</button>
+    </div>
+  </div>
+  <div class="jumpbox">
+    <div class="warp-top"><span class="lbl">Skok w czasie</span></div>
+    <div class="jump-row">
+      <input id="jumpNum" type="number" min="0" step="any" value="1" title="Ile">
+      <select id="jumpUnit" title="Jednostka"><option value="60">min</option><option value="3600">godz.</option><option value="86400" selected>dni</option><option value="604800">tyg.</option><option value="2629800">mies.</option><option value="31557600">lat</option></select>
+    </div>
+    <div class="jump-row">
+      <button id="jumpB2" class="ghost" title="Skocz wstecz">Wstecz</button>
+      <button id="jumpF2" class="ghost" title="Skocz naprzód">Naprzód</button>
+    </div>
+  </div>
+  <div class="histbox" title="Historia: przewiń symulację wstecz">
+    <div class="warp-top"><span class="lbl">Historia</span><span id="histLabel" class="dim"></span></div>
+    <div class="slider-row">
+      <button class="step" id="histPrev" title="Klatka wstecz">‹</button>
+      <input id="histSlider" type="range" min="0" max="0" value="0">
+      <button class="step" id="histNext" title="Klatka naprzód">›</button>
+    </div>
+    <div class="tctl"><button id="dateBtn" class="date-btn" title="Ustaw datę (pozycje planet z efemeryd)"><i data-icon="calendar"></i><span id="dateBtnText">Wybierz datę…</span></button><button id="nowBtn" class="icon-btn" title="Wróć do teraz (N)"><i data-icon="now"></i></button></div>
+  </div>
+</div>
+
+<div id="toast"></div>
+<div id="flyHud" class="panel"></div>
+<div id="layoutBar"><span>Tryb układania okien: przeciągnij panele, ciągnij krawędzie. Układ zapisuje się sam.</span><button class="lb-reset">Przywróć domyślny</button><button class="lb-done">Gotowe</button></div>
+<div id="lockOn"><i class="lk-c1"></i><i class="lk-c2"></i><i class="lk-c3"></i><i class="lk-c4"></i><i class="lk-arrow"></i><span class="lk-t"><b class="lk-n"></b><span class="lk-d"></span></span></div>
+<div id="scaleChip"></div>
+<div id="walkHud" class="panel">
+  <div class="wh-top"><b>Na powierzchni Ziemi</b><span id="whPlace" class="dim"></span><button id="whExit" class="ghost">Wróć do orbity (Esc)</button></div>
+  <div class="wh-row">
+    <select id="whPlaces" title="Przenieś się w znane miejsce"></select>
+    <input id="whCoords" type="text" placeholder="szer., dł. np. 52.2297, 21.0122" title="Wpisz współrzędne i naciśnij Enter">
+  </div>
+  <div class="wh-row"><span id="whInfo"></span></div>
+  <div class="wh-row"><input id="whAlt" type="range" min="0" max="1000" step="1" title="Wysokość nad terenem"><span id="whAltVal"></span></div>
+  <span class="dim wh-help">WASD idziesz · Shift biegniesz · Q/E albo kółko: wysokość · przeciągnij myszą, żeby się rozejrzeć</span>
+  <span class="dim wh-attr" id="whAttr"></span>
+</div>
+<div id="calPop" class="panel">
+  <div class="cal-head">
+    <button class="icon-btn" id="calPrevY" title="Rok wstecz"><i data-icon="dleft"></i></button>
+    <button class="icon-btn" id="calPrev" title="Poprzedni miesiąc"><i data-icon="left"></i></button>
+    <div class="cal-title"><span id="calMonth"></span> <input id="calYear" type="number" step="1"></div>
+    <button class="icon-btn" id="calNext" title="Następny miesiąc"><i data-icon="right"></i></button>
+    <button class="icon-btn" id="calNextY" title="Rok naprzód"><i data-icon="dright"></i></button>
+  </div>
+  <div class="cal-grid" id="calGrid"></div>
+  <div class="cal-time">
+    <span class="dim">Godzina</span>
+    <div class="spin"><button data-sp="h-">−</button><input id="calH" type="text" maxlength="2"><button data-sp="h+">+</button></div>
+    <b>:</b>
+    <div class="spin"><button data-sp="m-">−</button><input id="calM" type="text" maxlength="2"><button data-sp="m+">+</button></div>
+  </div>
+  <div class="cal-foot"><button id="calToday" class="ghost">Dzisiaj</button><span class="dim" id="calRange"></span><button id="calGo" class="primary">Przejdź</button></div>
+</div>
+<div id="settingsOverlay" class="overlay">
+  <div class="panel settings-card">
+    <div class="settings-head"><h2>Ustawienia</h2><button class="icon-btn" id="settingsClose" title="Zamknij (Esc)"><i data-icon="close"></i></button></div>
+    <div class="settings-body">
+      <section>
+        <h4>Trajektorie i ślady</h4>
+        <div class="srow"><span>Kolory linii</span><div class="seg" id="setLineMode"><button data-v="body">Kolor obiektu</button><button data-v="single">Jeden kolor</button></div></div>
+        <div class="srow"><span>Wspólny kolor linii</span><div id="setLineColor"></div></div>
+        <div class="srow"><span>Długość śladu <b id="setTrailVal"></b></span><input id="setTrail" type="range" min="50" max="900" step="10"></div>
+        <div class="srow"><span>Widoczność orbit <b id="setOrbitVal"></b></span><input id="setOrbit" type="range" min="0.1" max="1" step="0.05"></div>
+      </section>
+      <section>
+        <h4>Interfejs</h4>
+        <div class="srow"><span>Kolor akcentu</span><div id="setAccent"></div></div>
+        <div class="srow"><span>Rozmiar etykiet <b id="setLabelVal"></b></span><input id="setLabel" type="range" min="10" max="16" step="1"></div>
+        <div class="srow"><span>Skala interfejsu <b id="setUiVal"></b></span><input id="setUi" type="range" min="0.85" max="1.3" step="0.05"></div>
+      </section>
+      <section>
+        <h4>Kamera</h4>
+        <div class="srow"><span>Pole widzenia <b id="setFovVal"></b></span><input id="setFov" type="range" min="25" max="90" step="1"></div>
+        <div class="srow"><span>Czułość myszy <b id="setSensVal"></b></span><input id="setSens" type="range" min="0.3" max="2.5" step="0.1"></div>
+        <div class="srow"><span>Czułość zoomu (kółko) <b id="setZoomVal"></b></span><input id="setZoom" type="range" min="0.1" max="10" step="0.1"></div>
+        <label class="switch"><span>Odwróć kierunek zoomu</span><input id="setInvert" type="checkbox"></label>
+      </section>
+    </div>
+    <div class="settings-foot"><button id="setReset" class="ghost">Przywróć domyślne</button><button id="settingsDone" class="primary">Gotowe</button></div>
+  </div>
+</div>
+<div id="ctx" class="panel"></div>
+<div id="helpOverlay">
+  <div class="panel help-card">
+    <h2>Skróty klawiszowe</h2>
+    <div class="cols">
+      <dl>
+        <dt>Spacja</dt><dd>pauza / wznów</dd>
+        <dt>+ / −</dt><dd>szybciej / wolniej</dd>
+        <dt>R</dt><dd>odwróć bieg czasu</dd>
+        <dt>, / .</dt><dd>skok o 1 dzień (z Shift: 1 rok)</dd>
+        <dt>N</dt><dd>wróć do teraz</dd>
+        <dt>Ctrl+Z / Ctrl+Y</dt><dd>cofnij / ponów</dd>
+        <dt>Ctrl+S / Ctrl+O</dt><dd>zapisz / wczytaj</dd>
+        <dt>Del</dt><dd>usuń zaznaczony obiekt</dd>
+        <dt>Ctrl+D</dt><dd>duplikuj obiekt</dd>
+      </dl>
+      <dl>
+        <dt>0–9</dt><dd>Słońce, planety, Pluton</dd>
+        <dt>F</dt><dd>skup kamerę na obiekcie</dd>
+        <dt>B</dt><dd>tryb rzucania obiektów</dd>
+        <dt>Esc</dt><dd>anuluj</dd>
+        <dt>O / T / L / G</dt><dd>orbity / ślady / etykiety / siatka</dd>
+        <dt>H</dt><dd>ukryj interfejs</dd>
+        <dt>F2</dt><dd>zrzut ekranu</dd>
+        <dt>F11</dt><dd>pełny ekran</dd>
+        <dt>Mysz</dt><dd>LPM obrót · PPM rozglądanie · kółko zoom · 2× klik skup</dd>
+        <dt>V</dt><dd>lot swobodny (1–9 prędkość, 0 automatyczna)</dd>
+        <dt>C</dt><dd>statek: W/S ciąg, X stop, A/D przechył, Shift dopalacz</dd>
+        <dt>Podróże</dt><dd>zakładka po prawej: cel, Namierz, Leć; W/S/A/D przejmuje stery</dd>
+        <dt>Kółko</dt><dd>oddala bez ograniczeń, aż do całego obserwowalnego Wszechświata</dd>
+        <dt>P / J / U / K</dt><dd>tor / strefa życia / sfery Hilla i Roche'a / wektory</dd>
+      </dl>
+    </div>
+    <p class="credits">Tekstury: Solar System Scope (CC BY 4.0), NASA/JPL, USGS, NASA Blue Marble, Gaia EDR3 render Kevinmloch (CC BY-SA 4.0) · mapy wysokości i normalnych Marsa i Księżyca: NASA MGS MOLA / LRO LOLA przez Celestia (GPL-2.0), Ziemia: NASA przez three-globe (MIT) i three.js (MIT) · gwiazdy: HYG v4.0 (CC BY-SA 4.0) · efemerydy: Astronomy Engine (MIT) · three.js (MIT)</p>
+  </div>
+</div>
+<input id="fileInput" type="file" accept=".json,application/json" hidden>
+<script type="module" src="js/app.js"></script>
+</body>
+</html>

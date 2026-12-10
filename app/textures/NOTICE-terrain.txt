@@ -1,0 +1,8 @@
+Terrain data
+- mars_height.png, moon_height.png: elevation reconstructed (Frankot-Chellappa integration) from the normal maps
+  mars-normal.png / moon-normal.png of CelestiaContent (https://github.com/CelestiaProject/CelestiaContent, GPL-2.0),
+  which derive from NASA MGS MOLA and LRO LOLA data (public domain). Calibrated to Olympus Mons ~ +20 km, Hellas ~ -8 km.
+- mars_normal.jpg, moon_normal.jpg: the same Celestia normal maps re-encoded as JPEG.
+- earth_height.png: from earth-topology.png of three-globe (https://github.com/vasturiano/three-globe, MIT), NASA-derived.
+- earth_normal.jpg: three.js examples (https://github.com/mrdoob/three.js, MIT).
+Heights are packed as 16-bit values in R (high byte) and G (low byte); see terrain lo/hi in js/data.js.

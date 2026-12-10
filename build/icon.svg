@@ -1,0 +1,56 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <defs>
+    <radialGradient id="bg" cx="0.7" cy="0.25" r="1.0">
+      <stop offset="0" stop-color="#1d2b55"/><stop offset="0.55" stop-color="#0a1024"/><stop offset="1" stop-color="#03050c"/>
+    </radialGradient>
+    <linearGradient id="edge" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#7fb8ff" stop-opacity=".55"/><stop offset=".5" stop-color="#7fb8ff" stop-opacity=".08"/><stop offset="1" stop-color="#7fb8ff" stop-opacity=".25"/>
+    </linearGradient>
+    <radialGradient id="planet" cx="0.62" cy="0.3" r="0.85">
+      <stop offset="0" stop-color="#1d3d7a"/><stop offset="0.45" stop-color="#0b1838"/><stop offset="1" stop-color="#02040b"/>
+    </radialGradient>
+    <radialGradient id="glow" cx="0.5" cy="0.5" r="0.5">
+      <stop offset="0" stop-color="#fff6dc"/><stop offset="0.12" stop-color="#ffd27a" stop-opacity=".95"/><stop offset="0.35" stop-color="#ff9a3c" stop-opacity=".35"/><stop offset="1" stop-color="#ff6a00" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="rim" x1="1" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#fff2c8"/><stop offset=".25" stop-color="#8fd4ff"/><stop offset=".6" stop-color="#3a7cff" stop-opacity=".6"/><stop offset="1" stop-color="#3a7cff" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="orbit" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#9fd4ff" stop-opacity="0"/><stop offset=".5" stop-color="#cfe8ff" stop-opacity=".85"/><stop offset="1" stop-color="#9fd4ff" stop-opacity=".1"/>
+    </linearGradient>
+    <radialGradient id="moon" cx="0.35" cy="0.3" r="0.8">
+      <stop offset="0" stop-color="#e9f6ff"/><stop offset=".55" stop-color="#7fb2e6"/><stop offset="1" stop-color="#20385e"/>
+    </radialGradient>
+    <clipPath id="sq"><rect x="48" y="48" width="928" height="928" rx="220"/></clipPath>
+    <clipPath id="pl"><circle cx="430" cy="610" r="330"/></clipPath>
+    <filter id="soft" x="-50%" y="-50%" width="200%" height="200%"><feGaussianBlur stdDeviation="6"/></filter>
+  </defs>
+  <g clip-path="url(#sq)">
+    <rect width="1024" height="1024" fill="url(#bg)"/>
+    <g fill="#fff">
+      <circle cx="190" cy="190" r="5" opacity=".85"/><circle cx="300" cy="120" r="3" opacity=".6"/><circle cx="860" cy="560" r="4" opacity=".7"/>
+      <circle cx="900" cy="330" r="3" opacity=".55"/><circle cx="130" cy="380" r="3" opacity=".5"/><circle cx="560" cy="110" r="3.5" opacity=".7"/>
+      <circle cx="830" cy="860" r="3" opacity=".5"/><circle cx="420" cy="200" r="2.5" opacity=".5"/>
+    </g>
+    <!-- orbit -->
+    <ellipse cx="512" cy="560" rx="470" ry="150" fill="none" stroke="url(#orbit)" stroke-width="10" transform="rotate(-18 512 560)"/>
+    <!-- star rising behind the planet's limb -->
+    <circle cx="660" cy="345" r="300" fill="url(#glow)"/>
+    <!-- planet silhouette with lit crescent -->
+    <circle cx="430" cy="610" r="330" fill="url(#planet)"/>
+    <g clip-path="url(#pl)">
+      <circle cx="430" cy="610" r="330" fill="none" stroke="url(#rim)" stroke-width="26" filter="url(#soft)"/>
+      <circle cx="470" cy="640" r="330" fill="#02040b" opacity=".55"/>
+    </g>
+    <circle cx="430" cy="610" r="331" fill="none" stroke="url(#rim)" stroke-width="7"/>
+    <!-- star burst at the limb -->
+    <g transform="translate(655 350)">
+      <circle r="44" fill="#fffaf0"/>
+      <path d="M-210 0 L0 -7 L210 0 L0 7 Z" fill="#fff4d6" opacity=".9"/>
+      <path d="M0 -150 L6 0 L0 150 L-6 0 Z" fill="#fff4d6" opacity=".75"/>
+    </g>
+    <!-- moon on the near side of the orbit -->
+    <circle cx="845" cy="690" r="52" fill="url(#moon)"/>
+  </g>
+  <rect x="49.5" y="49.5" width="925" height="925" rx="219" fill="none" stroke="url(#edge)" stroke-width="3"/>
+</svg>

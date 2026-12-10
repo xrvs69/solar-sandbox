@@ -1,0 +1,177 @@
+const { app, BrowserWindow, protocol, net, Menu, ipcMain, nativeImage, screen, session } = require('electron');
+const path = require('path');
+const fs = require('fs');
+const { pathToFileURL } = require('url');
+
+protocol.registerSchemesAsPrivileged([
+  { scheme: 'solar', privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true, stream: true } },
+]);
+
+const APP_DIR = path.join(__dirname, 'app');
+const HD_DIR = () => path.join(app.getPath('userData'), 'textures8k');
+const HD_BASE = 'https://www.solarsystemscope.com/textures/download/';
+let win;
+
+// ---------------------------------------------------------------- settings file: panel layout, options, scenarios, window
+// One JSON file in the user's data folder (%APPDATA%\Solar Sandbox\ustawienia.json), written shortly after every
+// change and once more on exit; written to a temporary file first so a crash never leaves it half-written.
+const PREFS_FILE = () => path.join(app.getPath('userData'), 'ustawienia.json');
+let prefs = null, prefsTimer = null;
+function loadPrefs() {
+  if (prefs) return prefs;
+  try { prefs = JSON.parse(fs.readFileSync(PREFS_FILE(), 'utf8')); } catch { prefs = {}; }
+  if (!prefs || typeof prefs !== 'object' || Array.isArray(prefs)) prefs = {};
+  return prefs;
+}
+function writePrefsNow() {
+  clearTimeout(prefsTimer); prefsTimer = null;
+  try {
+    fs.mkdirSync(path.dirname(PREFS_FILE()), { recursive: true });
+    const tmp = PREFS_FILE() + '.tmp';
+    fs.writeFileSync(tmp, JSON.stringify(prefs || {}, null, 1));
+    fs.renameSync(tmp, PREFS_FILE());
+  } catch (err) { console.error('settings not saved:', err); }
+}
+const writePrefsSoon = () => { if (!prefsTimer) prefsTimer = setTimeout(writePrefsNow, 400); };
+ipcMain.on('prefs:all', (e) => { e.returnValue = loadPrefs(); });
+ipcMain.on('prefs:set', (_e, key, val) => {
+  if (typeof key !== 'string' || key.length > 100) return;
+  loadPrefs()[key] = val; writePrefsSoon();
+});
+function saveWindowState() {
+  if (!win || win.isDestroyed()) return;
+  loadPrefs().window = { bounds: win.getNormalBounds(), maximized: win.isMaximized(), fullScreen: win.isFullScreen() };
+}
+function savedBounds() { // the last window place, if it still fits on one of the screens
+  const w = loadPrefs().window, b = w?.bounds;
+  if (!b || !(b.width >= 1100 && b.height >= 700)) return null;
+  const ok = screen.getAllDisplays().some((d) => { const a = d.workArea; return b.x + 100 > a.x && b.y + 50 > a.y && b.x + 100 < a.x + a.width && b.y + 50 < a.y + a.height; });
+  return ok ? b : null;
+}
+
+function createWindow() {
+  const sb = savedBounds(), ws = loadPrefs().window;
+  win = new BrowserWindow({
+    ...(sb ? { x: sb.x, y: sb.y, width: sb.width, height: sb.height } : { width: 1680, height: 1000 }), minWidth: 1100, minHeight: 700, backgroundColor: '#000000', title: 'Solar Sandbox',
+    icon: nativeImage.createFromPath(path.join(APP_DIR, 'icon.png')),
+    titleBarStyle: 'hidden',
+    titleBarOverlay: { color: '#0a0d15', symbolColor: '#c9d3e3', height: 36 },
+    show: false,
+    webPreferences: { contextIsolation: true, sandbox: true, preload: path.join(__dirname, 'preload.js') },
+  });
+  win.once('ready-to-show', () => {
+    if (!ws || ws.maximized || !sb) win.maximize();
+    win.show();
+    if (ws?.fullScreen) win.setFullScreen(true);
+  });
+  for (const ev of ['resize', 'move', 'maximize', 'unmaximize', 'enter-full-screen', 'leave-full-screen']) win.on(ev, () => { saveWindowState(); writePrefsSoon(); });
+  win.on('close', () => { saveWindowState(); writePrefsNow(); try { session.defaultSession.flushStorageData(); } catch { /* ignore */ } });
+  win.loadURL('solar://app/index.html');
+  win.webContents.on('before-input-event', (e, input) => {
+    if (input.type !== 'keyDown') return;
+    if (input.key === 'F12') win.webContents.toggleDevTools();
+    if (input.key === 'F11') { win.setFullScreen(!win.isFullScreen()); e.preventDefault(); }
+  });
+}
+
+ipcMain.handle('hd:status', () => {
+  try { return fs.readdirSync(HD_DIR()).filter((f) => !f.endsWith('.part')); } catch { return []; }
+});
+ipcMain.handle('hd:download', async (event, files) => {
+  fs.mkdirSync(HD_DIR(), { recursive: true });
+  const ok = [], failed = [];
+  for (let k = 0; k < files.length; k++) {
+    const f = path.basename(files[k]);
+    const dest = path.join(HD_DIR(), f);
+    try {
+      const res = await net.fetch(HD_BASE + f);
+      if (!res.ok) throw new Error('HTTP ' + res.status);
+      const type = res.headers.get('content-type') || '';
+      if (!/image|octet/.test(type)) throw new Error('not an image: ' + type);
+      const total = +res.headers.get('content-length') || 0;
+      const reader = res.body.getReader();
+      const chunks = []; let done = 0;
+      for (;;) {
+        const { value, done: end } = await reader.read();
+        if (end) break;
+        chunks.push(value); done += value.length;
+        event.sender.send('hd:progress', { file: f, index: k, count: files.length, done, total });
+      }
+      fs.writeFileSync(dest + '.part', Buffer.concat(chunks.map((c) => Buffer.from(c))));
+      fs.renameSync(dest + '.part', dest);
+      ok.push(f);
+    } catch (err) { failed.push({ file: f, error: String(err) }); }
+  }
+  return { ok, failed };
+});
+
+// ---------------------------------------------------------------- live data (rover positions, JPL Horizons)
+// Only these hosts can be asked; the last good answer is kept on disk so the app still knows it offline.
+const LIVE_HOSTS = ['mars.nasa.gov', 'science.nasa.gov', 'ssd.jpl.nasa.gov', 'ssd-api.jpl.nasa.gov'];
+const LIVE_DIR = () => path.join(app.getPath('userData'), 'live');
+ipcMain.handle('live:fetch', async (_e, url, opts = {}) => {
+  let u;
+  try { u = new URL(url); } catch { return { ok: false, error: 'bad url' }; }
+  if (u.protocol !== 'https:' || !LIVE_HOSTS.includes(u.hostname)) return { ok: false, error: 'host not allowed' };
+  const key = require('crypto').createHash('sha1').update(url).digest('hex').slice(0, 20);
+  const file = path.join(LIVE_DIR(), key + '.txt');
+  const cached = async () => { try { const st = await fs.promises.stat(file); return { ok: true, text: await fs.promises.readFile(file, 'utf8'), cached: true, time: st.mtimeMs }; } catch { return null; } };
+  if (opts.maxAgeMs) { const c = await cached(); if (c && Date.now() - c.time < opts.maxAgeMs) return c; }
+  try {
+    const ctl = new AbortController(); const tm = setTimeout(() => ctl.abort(), opts.timeoutMs || 20000);
+    const res = await net.fetch(url, { headers: { 'user-agent': 'SolarSandbox/0.18 (desktop planetarium)', accept: 'application/json,text/plain,*/*' }, signal: ctl.signal });
+    clearTimeout(tm);
+    if (!res.ok) throw new Error('HTTP ' + res.status);
+    const text = await res.text();
+    if (text.length > 60e6) throw new Error('too large');
+    fs.promises.mkdir(LIVE_DIR(), { recursive: true }).then(() => fs.promises.writeFile(file, text)).catch(() => {});
+    return { ok: true, text, cached: false, time: Date.now() };
+  } catch (err) {
+    const c = await cached();
+    return c ? { ...c, error: String(err) } : { ok: false, error: String(err) };
+  }
+});
+
+// ---------------------------------------------------------------- map tiles (Earth close-ups), cached on disk
+const TILE_SRC = {
+  esri: (z, x, y) => `https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/${z}/${y}/${x}`,
+  eox: (z, x, y) => `https://tiles.maps.eox.at/wmts/1.0.0/s2cloudless-2020_3857/default/g/${z}/${y}/${x}.jpg`,
+  terrain: (z, x, y) => `https://s3.amazonaws.com/elevation-tiles-prod/terrarium/${z}/${x}/${y}.png`,
+};
+const TILE_DIR = () => path.join(app.getPath('userData'), 'tiles');
+async function serveTile(rel) {
+  const m = rel.match(/^\/tile\/(esri|eox|terrain)\/(\d{1,2})\/(\d{1,7})\/(\d{1,7})$/);
+  if (!m) return new Response('bad tile', { status: 400 });
+  const [, src, z, x, y] = m;
+  const type = src === 'terrain' ? 'image/png' : 'image/jpeg';
+  const file = path.join(TILE_DIR(), src, z, x, y + (src === 'terrain' ? '.png' : '.jpg'));
+  try { const buf = await fs.promises.readFile(file); return new Response(buf, { headers: { 'content-type': type, 'access-control-allow-origin': '*' } }); } catch { /* not cached yet */ }
+  try {
+    const res = await net.fetch(TILE_SRC[src](+z, +x, +y), { headers: { 'user-agent': 'SolarSandbox/0.18 (desktop planetarium)' } });
+    if (!res.ok) return new Response('tile ' + res.status, { status: res.status });
+    const buf = Buffer.from(await res.arrayBuffer());
+    fs.promises.mkdir(path.dirname(file), { recursive: true }).then(() => fs.promises.writeFile(file, buf)).catch(() => {});
+    return new Response(buf, { headers: { 'content-type': type, 'access-control-allow-origin': '*' } });
+  } catch (err) { return new Response('offline', { status: 503 }); }
+}
+
+app.whenReady().then(() => {
+  Menu.setApplicationMenu(null);
+  protocol.handle('solar', (req) => {
+    const { pathname } = new URL(req.url);
+    const rel = decodeURIComponent(pathname);
+    let file;
+    if (rel.startsWith('/tile/')) return serveTile(rel);
+    if (rel.startsWith('/hd/')) {
+      file = path.normalize(path.join(HD_DIR(), path.basename(rel)));
+    } else {
+      file = path.normalize(path.join(APP_DIR, rel));
+      if (!file.startsWith(APP_DIR)) return new Response('forbidden', { status: 403 });
+    }
+    return net.fetch(pathToFileURL(file).toString());
+  });
+  createWindow();
+  app.on('activate', () => { if (BrowserWindow.getAllWindows().length === 0) createWindow(); });
+});
+app.on('window-all-closed', () => { if (process.platform !== 'darwin') app.quit(); });
+app.on('will-quit', () => { if (prefsTimer) writePrefsNow(); });
