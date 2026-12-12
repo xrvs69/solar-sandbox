@@ -11,6 +11,7 @@ const P = {
   back: '<path d="M11.5 7v10L4.5 12zM19.5 7v10l-7-5z" fill="currentColor" stroke-width="1.4"/>',
   fwd: '<path d="M4.5 7v10l7-5zM12.5 7v10l7-5z" fill="currentColor" stroke-width="1.4"/>',
   minus: '<path d="M6 12h12"/>',
+  edit: '<path d="M4.5 19.5h4l10-10-4-4-10 10zM13 7l4 4"/>',
   reverse: '<path d="M4 9h14l-3.5-3.5M20 15H6l3.5 3.5"/>',
   now: '<circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/>',
   download: '<path d="M12 4v11M7.5 10.5 12 15l4.5-4.5M4.5 19.5h15"/>',

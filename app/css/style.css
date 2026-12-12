@@ -641,3 +641,19 @@ label.switch:hover > span { color: #fff; }
 .cal-title input, .cp-fields input, .ins-name, #walkHud .wh-row input[type=text] { height: var(--h-sm); }
 .name-input { height: 34px; }
 .pop-edit input, .pop-edit select, .pop-edit button { height: var(--h-md); }
+/* time speed buttons: the user's list scrolls sideways when it does not fit; the pencil opens Settings */
+#warpChips { overflow-x: auto; scrollbar-width: none; }
+#warpChips::-webkit-scrollbar { display: none; }
+#warpChips button { flex: 1 0 auto; }
+#warpChips .chip-edit { flex: none; width: var(--h-xs); padding: 0; color: var(--dim); }
+#warpChips .chip-edit .ico { width: 12px; height: 12px; }
+.preset-list { display: flex; flex-wrap: wrap; gap: 6px; margin: var(--s2) 0; }
+.preset-tag { display: inline-flex; align-items: center; gap: 2px; height: 26px; padding: 0 2px 0 10px; border: 1px solid var(--line-2); border-radius: var(--r-sm);
+  background: var(--bg-2); font-size: var(--fs-sm); font-variant-numeric: tabular-nums; }
+.preset-tag button { width: 20px; height: 20px; padding: 0; border: 0; background: transparent; border-radius: 4px; color: var(--dim); }
+.preset-tag button:hover { background: rgba(255, 90, 90, .18); color: #ffd1d1; }
+.preset-tag .ico { width: 12px; height: 12px; }
+.preset-add { display: flex; align-items: center; gap: var(--s2); }
+.preset-add input { width: 96px; } .preset-add select { width: 96px; } .preset-add .dim { flex: 1; font-size: var(--fs-sm); white-space: nowrap; }
+.preset-add .primary { width: auto; margin: 0; min-height: var(--h-md); height: var(--h-md); padding: 0 var(--s4); }
+.small-btn { margin-top: var(--s2); height: var(--h-sm); padding: 0 var(--s3); font-size: var(--fs-sm); }

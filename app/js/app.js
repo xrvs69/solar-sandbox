@@ -146,7 +146,9 @@ const WARP_MIN = 1, WARP_MAX = 365.25 * 86400 * 1e4; // up to 10 000 years per s
 // JavaScript dates end at ±8.64e15 ms (about the year 275 760): the clock stops just short of that
 const TIME_LIMIT = 8.6e15;
 // user settings (persisted per viewer)
-const SET_DEFAULT = { trailLen: 600, orbitOpacity: 0.45, labelSize: 12, lineMode: 'body', lineColor: '#6cc7ff', fov: 50, accent: '#6cc7ff', mouseSens: 1, zoomSens: 1, invertZoom: false, uiScale: 1 };
+const SET_DEFAULT = { trailLen: 600, orbitOpacity: 0.45, labelSize: 12, lineMode: 'body', lineColor: '#6cc7ff', fov: 50, accent: '#6cc7ff', mouseSens: 1, zoomSens: 1, invertZoom: false, uiScale: 1,
+  // the speed buttons under the time slider (seconds of simulation per second), editable in Settings
+  warpPresets: [1, 60, 3600, 86400, 604800, 2629800, 31557600, 315576000, 3155760000, 31557600000] };
 const SET = Object.assign({}, SET_DEFAULT, loadPref('solar.settings', {}) || {});
 function saveSettings() { savePref('solar.settings', SET); }
 const styleOf = (b) => b.style || (b.style = {});
@@ -1742,8 +1744,28 @@ function restoreView() {
 }
 
 // time bar
-const CHIPS = [[1, '1×'], [60, '1 min'], [3600, '1 h'], [86400, '1 d'], [7 * 86400, '1 tydz.'], [2629800, '1 mies.'], [31557600, '1 rok'], [315576000, '10 lat'], [3155760000, '100 lat'], [31557600000, '1000 lat']];
-for (const [w, l] of CHIPS) { const b = document.createElement('button'); b.textContent = l; b.dataset.w = w; b.onclick = () => setWarp(w); $('warpChips').appendChild(b); }
+// speed buttons: the user's own list from Settings, labelled in the largest unit that fits ("1 h", "2,5 dni", "1000 lat")
+const WARP_UNITS = [[31557600000, 'tys. lat'], [31557600, 'lat'], [2629800, 'mies.'], [604800, 'tydz.'], [86400, 'd'], [3600, 'h'], [60, 'min'], [1, 's']];
+function fmtPreset(w) {
+  if (Math.abs(w - 1) < 1e-9) return '1×';
+  let [u, name] = WARP_UNITS.find(([x]) => w >= x * 0.999) || [1, 's'];
+  let v = +(w / u).toPrecision(3);
+  if (u === 31557600000 && v < 10) { u = 31557600; v = +(w / u).toPrecision(3); } // "1000 lat" reads better than "1 tys. lat"
+  if (u === 31557600) name = v === 1 ? 'rok' : Number.isInteger(v) && v % 10 >= 2 && v % 10 <= 4 && (v % 100 < 12 || v % 100 > 14) ? 'lata' : 'lat';
+  if (u === 86400 && v !== 1) name = 'dni';
+  return `${String(v).replace('.', ',')} ${name}`;
+}
+function warpPresets() { const a = Array.isArray(SET.warpPresets) ? SET.warpPresets.filter((w) => w >= WARP_MIN && w <= WARP_MAX) : []; return [...new Set(a)].sort((x, y) => x - y); }
+function buildWarpChips() {
+  const box = $('warpChips'); box.innerHTML = '';
+  for (const w of warpPresets()) { const b = document.createElement('button'); b.textContent = fmtPreset(w); b.dataset.w = w; b.title = fmtRate(w); b.onclick = () => setWarp(w); box.appendChild(b); }
+  const ed = document.createElement('button'); ed.className = 'chip-edit'; ed.title = 'Własne przyciski prędkości (Ustawienia)'; ed.innerHTML = icon('edit');
+  ed.onclick = () => { openSettings(); $('setWarpSection').scrollIntoView({ block: 'start' }); $('setWarpNum').focus(); };
+  box.appendChild(ed);
+  setWarp(warp);
+}
+buildWarpChips();
+$('warpChips').addEventListener('wheel', (e) => { if (e.currentTarget.scrollWidth > e.currentTarget.clientWidth) { e.preventDefault(); e.currentTarget.scrollLeft += e.deltaY || e.deltaX; } }, { passive: false });
 $('warpSlider').oninput = (e) => setWarp(WARP_MIN * Math.pow(WARP_MAX / WARP_MIN, e.target.value / 1000));
 // fine control: buttons and the mouse wheel over the slider change the speed in small steps
 $('warpDown').onclick = () => setWarp(warp / 1.25);
@@ -2916,8 +2938,32 @@ function commit() { saveSettings(); applySettings(); }
 function openSettings() {
   $('setTrail').value = SET.trailLen; $('setOrbit').value = SET.orbitOpacity; $('setLabel').value = SET.labelSize;
   $('setUi').value = SET.uiScale; $('setFov').value = SET.fov; $('setSens').value = SET.mouseSens; $('setZoom').value = SET.zoomSens ?? 1; $('setInvert').checked = SET.invertZoom;
-  applySettings(); $('settingsOverlay').classList.add('show');
+  applySettings(); buildWarpPresetEditor(); $('settingsOverlay').classList.add('show');
 }
+// Settings > time speed buttons: remove with the cross, add a value with its unit, or go back to the default list
+function buildWarpPresetEditor() {
+  const box = $('setWarpList'); box.innerHTML = '';
+  for (const w of warpPresets()) {
+    const t = document.createElement('span'); t.className = 'preset-tag';
+    t.innerHTML = `<span>${fmtPreset(w)}</span><button title="Usuń ten przycisk">${icon('close')}</button>`;
+    t.querySelector('button').onclick = () => { SET.warpPresets = warpPresets().filter((x) => x !== w); saveSettings(); buildWarpPresetEditor(); buildWarpChips(); };
+    box.appendChild(t);
+  }
+  if (!box.children.length) box.innerHTML = '<span class="dim">Brak przycisków. Dodaj pierwszy poniżej.</span>';
+}
+function addWarpPreset() {
+  const w = +$('setWarpNum').value * +$('setWarpUnit').value;
+  if (!(w > 0)) { $('setWarpNum').focus(); return; }
+  const c = Math.max(WARP_MIN, Math.min(WARP_MAX, w));
+  if (c !== w) toast(`Prędkość musi być od 1 s / s do ${fmtRate(WARP_MAX)}: ustawiono ${fmtRate(c)}`);
+  const list = warpPresets();
+  if (list.length >= 16) { toast('Najwyżej 16 przycisków: usuń któryś, żeby dodać nowy'); return; }
+  SET.warpPresets = [...list, c]; saveSettings(); buildWarpPresetEditor(); buildWarpChips();
+  $('setWarpNum').value = ''; $('setWarpNum').focus();
+}
+$('setWarpAdd').onclick = addWarpPreset;
+$('setWarpNum').addEventListener('keydown', (e) => { e.stopPropagation(); if (e.key === 'Enter') addWarpPreset(); });
+$('setWarpDefault').onclick = () => { SET.warpPresets = [...SET_DEFAULT.warpPresets]; saveSettings(); buildWarpPresetEditor(); buildWarpChips(); };
 const bindRange = (id, key) => { $(id).oninput = (e) => { SET[key] = +e.target.value; commit(); }; };
 bindRange('setTrail', 'trailLen'); bindRange('setOrbit', 'orbitOpacity'); bindRange('setLabel', 'labelSize');
 bindRange('setFov', 'fov'); bindRange('setSens', 'mouseSens'); bindRange('setZoom', 'zoomSens');
@@ -2930,7 +2976,7 @@ $('setUi').onchange = (e) => { SET.uiScale = +e.target.value; commit(); };
 $('setUi').oninput = (e) => { $('setUiVal').textContent = Math.round(+e.target.value * 100) + '%'; };
 $('setInvert').onchange = (e) => { SET.invertZoom = e.target.checked; commit(); };
 document.querySelectorAll('#setLineMode button').forEach((b) => { b.onclick = () => { SET.lineMode = b.dataset.v; commit(); }; });
-$('setReset').onclick = () => { Object.assign(SET, SET_DEFAULT); openSettings(); saveSettings(); syncViewZoom(); };
+$('setReset').onclick = () => { Object.assign(SET, SET_DEFAULT, { warpPresets: [...SET_DEFAULT.warpPresets] }); openSettings(); saveSettings(); syncViewZoom(); buildWarpChips(); };
 $('settingsClose').onclick = $('settingsDone').onclick = () => $('settingsOverlay').classList.remove('show');
 $('settingsOverlay').onclick = (e) => { if (e.target.id === 'settingsOverlay') e.currentTarget.classList.remove('show'); };
 hydrateIcons();

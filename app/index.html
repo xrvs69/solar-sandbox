@@ -294,6 +294,18 @@
         <div class="srow"><span>Rozmiar etykiet <b id="setLabelVal"></b></span><input id="setLabel" type="range" min="10" max="16" step="1"></div>
         <div class="srow"><span>Skala interfejsu <b id="setUiVal"></b></span><input id="setUi" type="range" min="0.85" max="1.3" step="0.05"></div>
       </section>
+      <section id="setWarpSection">
+        <h4>Przyciski prędkości czasu</h4>
+        <p class="hint">Przyciski pod suwakiem prędkości. Dodaj własne wartości (od 1 s do 10 000 lat na sekundę) albo usuń niepotrzebne.</p>
+        <div id="setWarpList" class="preset-list"></div>
+        <div class="preset-add">
+          <input id="setWarpNum" type="number" min="0" step="any" placeholder="np. 250">
+          <select id="setWarpUnit"><option value="1">s</option><option value="60">min</option><option value="3600">godz.</option><option value="86400">dni</option><option value="604800">tyg.</option><option value="2629800">mies.</option><option value="31557600" selected>lat</option><option value="31557600000">tys. lat</option></select>
+          <span class="dim">na sekundę</span>
+          <button id="setWarpAdd" class="primary">Dodaj</button>
+        </div>
+        <button id="setWarpDefault" class="ghost small-btn">Przywróć domyślne przyciski</button>
+      </section>
       <section>
         <h4>Kamera</h4>
         <div class="srow"><span>Pole widzenia <b id="setFovVal"></b></span><input id="setFov" type="range" min="25" max="90" step="1"></div>
