@@ -49,6 +49,22 @@ export function rotationAt(def, frame, daysSinceJ2000) {
   return { P: frame.P, PM: add(scale(frame.Q, c), scale(frame.R, s)) };
 }
 
+// The Moon's real orientation (IAU WGCCRE 2009, mean Earth / polar axis): pole 1.5 deg from the ecliptic pole
+// with the 18.6-year nodal wobble, prime meridian towards the mean Earth direction. Lit and dark sides,
+// sunrise times and the permanently shadowed polar craters depend on it.
+export function moonRotationAt(d) {
+  const T = d / 36525, r = (x) => x * DEG;
+  const E = [0, 125.045 - 0.0529921 * d, 250.089 - 0.1059842 * d, 260.008 + 13.0120009 * d, 176.625 + 13.3407154 * d,
+    357.529 + 0.9856003 * d, 311.589 + 26.4057084 * d, 134.963 + 13.0649930 * d, 276.617 + 0.3287146 * d,
+    34.226 + 1.7484877 * d, 15.134 - 0.1589763 * d, 119.743 + 0.0036096 * d, 239.961 + 0.1643573 * d, 25.053 + 12.9590088 * d].map(r);
+  const S = (k) => Math.sin(E[k]), C = (k) => Math.cos(E[k]);
+  const ra = 269.9949 + 0.0031 * T - 3.8787 * S(1) - 0.1204 * S(2) + 0.0700 * S(3) - 0.0172 * S(4) + 0.0072 * S(6) - 0.0052 * S(10) + 0.0043 * S(13);
+  const dec = 66.5392 + 0.0130 * T + 1.5419 * C(1) + 0.0239 * C(2) - 0.0278 * C(3) + 0.0068 * C(4) - 0.0029 * C(6) + 0.0009 * C(7) + 0.0008 * C(10) - 0.0009 * C(13);
+  const W = 38.3213 + 13.17635815 * d - 1.4e-12 * d * d + 3.5610 * S(1) + 0.1208 * S(2) - 0.0642 * S(3) + 0.0158 * S(4) + 0.0252 * S(5)
+    - 0.0066 * S(6) - 0.0047 * S(7) - 0.0046 * S(8) + 0.0028 * S(9) + 0.0052 * S(10) + 0.0040 * S(11) + 0.0019 * S(12) - 0.0044 * S(13);
+  return rotationAt({ W0: W, Wd: 0 }, poleFrame([ra, dec]), 0);
+}
+
 export function daysSinceJ2000(dateMs) {
   return (dateMs - Date.UTC(2000, 0, 1, 12, 0, 0)) / 86400000;
 }
