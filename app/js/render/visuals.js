@@ -1,6 +1,6 @@
 // Meshes and materials for bodies
 import * as THREE from 'three';
-import { patchPlanetMaterial, atmosphereMaterial, sunMaterial, diskMaterial } from './materials.js';
+import { patchPlanetMaterial, patchCraftMaterial, atmosphereMaterial, sunMaterial, diskMaterial } from './materials.js';
 import { buildProbeModel } from '../probes.js';
 import { SHAPES, randomShape, shapeGeometry } from './shapes.js';
 import { renderSurface, recipeFromPalette, surfaceGPU } from './surface.js';
@@ -223,6 +223,7 @@ export function buildVisual(b, quality) {
   } else if (def.type === 'probe' && !def.natural) {
     v.mesh = buildProbeModel(def.model, b.radius, def.surface ? { ground: def.groundColor || '#b07a55', seed: def.id.length * 31 + def.model.length, clear: b.radius * 1000 * 1.3, slabs: def.surface === 'venus' } : {});
     v.probe = true;
+    v.mesh.traverse((o) => { if (o.material) [].concat(o.material).forEach(patchCraftMaterial); }); // eclipses and night fall on craft too
   } else if (b.blackHole) {
     v.mesh = new THREE.Mesh(SPHERE_LO, new THREE.MeshBasicMaterial({ color: 0x000000 }));
     if (b.GM > 1e9) { // only stellar-mass holes get a glowing accretion disk

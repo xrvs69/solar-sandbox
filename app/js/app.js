@@ -9,7 +9,7 @@ import { initialStates, poleFrame, rotationAt, daysSinceJ2000 } from './ephemeri
 import { Simulation, Debris, orbitalElements } from './physics.js';
 import { add, sub, scale, cross, norm, len, dot, toThree } from './vec.js';
 import { buildVisual, disposeVisual, upgradeSurface, buildSky, buildFlare, glowTexture, HD, clearTexCache, setMaxAniso, ultraSphere, SPHERE_HI, terrainHeightAt } from './render/visuals.js';
-import { buildStars, LensingShader, MAX_OCC } from './render/materials.js';
+import { buildStars, LensingShader, MAX_OCC, LIGHT_U, CRAFT_U } from './render/materials.js';
 import { SCENARIOS } from './scenarios.js';
 import { icon, hydrateIcons } from './icons.js';
 import { initLayout } from './layout.js';
@@ -142,9 +142,13 @@ const debris = new Debris(24000);
 let simTime = Date.now();
 let paused = false, direction = 1;
 let warp = 3600; // s per s
-const WARP_MIN = 1, WARP_MAX = 365.25 * 86400 * 100;
+const WARP_MIN = 1, WARP_MAX = 365.25 * 86400 * 1e4; // up to 10 000 years per second
+// JavaScript dates end at ±8.64e15 ms (about the year 275 760): the clock stops just short of that
+const TIME_LIMIT = 8.6e15;
 // user settings (persisted per viewer)
-const SET_DEFAULT = { trailLen: 600, orbitOpacity: 0.45, labelSize: 12, lineMode: 'body', lineColor: '#6cc7ff', fov: 50, accent: '#6cc7ff', mouseSens: 1, zoomSens: 1, invertZoom: false, uiScale: 1 };
+const SET_DEFAULT = { trailLen: 600, orbitOpacity: 0.45, labelSize: 12, lineMode: 'body', lineColor: '#6cc7ff', fov: 50, accent: '#6cc7ff', mouseSens: 1, zoomSens: 1, invertZoom: false, uiScale: 1,
+  // the speed buttons under the time slider (seconds of simulation per second), editable in Settings
+  warpPresets: [1, 60, 3600, 86400, 604800, 2629800, 31557600, 315576000, 3155760000, 31557600000] };
 const SET = Object.assign({}, SET_DEFAULT, loadPref('solar.settings', {}) || {});
 function saveSettings() { savePref('solar.settings', SET); }
 const styleOf = (b) => b.style || (b.style = {});
@@ -1199,7 +1203,7 @@ function spawnPreset(preset, relPos, relVel, ref = focus, name) {
   const def = src
     ? { ...src, id: 'obj' + Date.now() + '_' + addedCount, name: nm, type: 'custom', parent: undefined, locked: false, GM: preset.GM, radius: preset.radius }
     : { id: 'obj' + Date.now() + '_' + addedCount, name: nm, type: preset.star ? 'star' : 'custom',
-      GM: preset.GM, radius: preset.radius, color: preset.color, star: preset.star, blackHole: preset.blackHole, texture: preset.texture, teff: preset.teff, fx: preset.fx,
+      GM: preset.GM, radius: preset.radius, color: preset.color, star: preset.star, blackHole: preset.blackHole, agn: preset.agn, texture: preset.texture, teff: preset.teff, fx: preset.fx,
       model: preset.model, probe: preset.probe, ...(preset.cat === 'probe' ? { type: 'probe' } : {}), ...(preset.cat === 'small' ? { type: SB_TYPE[preset.sbKind] || 'asteroid', sbKind: preset.sbKind } : {}),
       bump: !!preset.texture, procedural: preset.star ? null : (preset.procedural || { base: preset.color, light: '#d8d2c8', dark: '#3e3a36', craters: 0.7 }) };
   const b = ref ? makeBody(def, add(sim.pos(ref.index), relPos), add(sim.vel(ref.index), relVel)) : makeBody(def, relPos, relVel);
@@ -1277,6 +1281,7 @@ function setWarp(w) {
 }
 function fmtRate(w) {
   if (w < 1.05) return 'czas rzeczywisty';
+  if (w >= 999.5 * 31557600) return `${Math.round(w / 31557600).toLocaleString('pl-PL')} lat / s`;
   if (w < 60) return `${w.toFixed(w < 10 ? 1 : 0).replace('.', ',')} s / s`;
   const f = (x, d) => x.toFixed(d).replace('.', ',');
   if (w < 3600) return `${f(w / 60, w < 600 ? 1 : 0)} min / s`;
@@ -1285,7 +1290,42 @@ function fmtRate(w) {
   if (w < 365.25 * 86400) return `${f(w / 2629800, 1)} mies. / s`;
   return `${f(w / 31557600, w < 315576000 ? 1 : 0)} lat / s`;
 }
-function togglePause() { paused = !paused; $('pauseBtn').innerHTML = icon(paused ? 'play' : 'pause'); $('pauseBtn').classList.toggle('paused', paused); if (!paused && scrubbing) commitScrub(); }
+// "1 stycznia 2026"; years before 1 CE as "p.n.e." (JavaScript counts them as 0, -1, ...)
+function fmtDay(d) {
+  const y = d.getFullYear();
+  return y > 0 ? d.toLocaleDateString('pl-PL', { year: 'numeric', month: 'long', day: 'numeric' }) : `${d.toLocaleDateString('pl-PL', { month: 'long', day: 'numeric' })} ${(1 - y).toLocaleString('pl-PL')} p.n.e.`;
+}
+function fmtDayShort(d) {
+  const y = d.getFullYear(), p2 = (x) => String(x).padStart(2, '0');
+  return `${p2(d.getDate())}.${p2(d.getMonth() + 1)}.${y > 0 ? y : (1 - y) + ' p.n.e.'}, ${p2(d.getHours())}:${p2(d.getMinutes())}`;
+}
+// seconds of simulated time left before the calendar runs out in this direction
+function timeRoom(sign) { return Math.max(0, (sign < 0 ? simTime + TIME_LIMIT : TIME_LIMIT - simTime) / 1000); }
+function calendarEnd() {
+  if (!paused) togglePause();
+  toast(`Koniec kalendarza: ${fmtDay(new Date(simTime))}. Odwróć bieg czasu (R) albo wybierz datę.`);
+}
+// the measured speed under the slider: what really passes per second, and the mode the physics is in
+function showRate() {
+  const el = $('rate');
+  let tx = '', cls = '', tip = '';
+  if (paused) { tx = 'pauza'; cls = 'paused'; }
+  else if (warp > 1.05) {
+    const lag = rateAvg < warp * 0.9;
+    tx = `faktycznie ${fmtRate(Math.max(rateAvg, 1)).replace('czas rzeczywisty', '1 s / s')}`;
+    cls = lag ? 'lag' : 'ok';
+    tip = lag ? 'Komputer nie nadąża liczyć ruchu w tym tempie, więc symulacja biegnie wolniej niż ustawiono. Pomaga mniej obiektów w symulacji albo niższa rozdzielczość renderowania (zakładka Widok).' : 'Tyle czasu symulacji naprawdę mija w każdej sekundzie.';
+    if (fastOn) tip += fastUltra ? ' Tryb Keplera: księżyce, planety i małe ciała krążą po dokładnych orbitach Keplera wokół swojej gwiazdy lub planety (pełne N-ciał zostaje dla gwiazd i ciał na torach otwartych lub zakłócanych).' : ' Tryb szybki: księżyce, małe ciała i planety innych gwiazd krążą po dokładnych orbitach Keplera, planety Słońca są liczone w pełni (N-ciał).';
+  }
+  const mode = !paused && fastOn ? (fastUltra ? 'Kepler' : 'szybki') : '';
+  if (el.dataset.tx !== tx + mode + cls) {
+    el.dataset.tx = tx + mode + cls;
+    el.className = cls;
+    el.innerHTML = tx ? `<i class="rate-dot"></i><span>${tx}</span>${mode ? `<em class="rate-mode">${mode}</em>` : ''}` : '';
+  }
+  el.title = tip;
+}
+function togglePause() { paused = !paused; $('pauseBtn').innerHTML = icon(paused ? 'play' : 'pause'); $('pauseBtn').classList.toggle('paused', paused); if (!paused && scrubbing) commitScrub(); showRate(); }
 function toggleReverse() { direction *= -1; $('reverseBtn').classList.toggle('active', direction < 0); setWarp(warp); }
 function jump(sec) { jumpGoal = { remaining: Math.abs(sec), sign: Math.sign(sec), total: Math.abs(sec) }; toast(`Przewijam o ${fmtTime(Math.abs(sec))} ${sec < 0 ? 'wstecz' : 'naprzód'}…`); }
 // back to the real Solar System today: removes everything added or changed, ends flights, normal time speed (Ctrl+Z undoes it)
@@ -1704,8 +1744,28 @@ function restoreView() {
 }
 
 // time bar
-const CHIPS = [[1, '1×'], [60, '1 min'], [3600, '1 h'], [86400, '1 d'], [7 * 86400, '1 tydz.'], [2629800, '1 mies.'], [31557600, '1 rok'], [315576000, '10 lat']];
-for (const [w, l] of CHIPS) { const b = document.createElement('button'); b.textContent = l; b.dataset.w = w; b.onclick = () => setWarp(w); $('warpChips').appendChild(b); }
+// speed buttons: the user's own list from Settings, labelled in the largest unit that fits ("1 h", "2,5 dni", "1000 lat")
+const WARP_UNITS = [[31557600000, 'tys. lat'], [31557600, 'lat'], [2629800, 'mies.'], [604800, 'tydz.'], [86400, 'd'], [3600, 'h'], [60, 'min'], [1, 's']];
+function fmtPreset(w) {
+  if (Math.abs(w - 1) < 1e-9) return '1×';
+  let [u, name] = WARP_UNITS.find(([x]) => w >= x * 0.999) || [1, 's'];
+  let v = +(w / u).toPrecision(3);
+  if (u === 31557600000 && v < 10) { u = 31557600; v = +(w / u).toPrecision(3); } // "1000 lat" reads better than "1 tys. lat"
+  if (u === 31557600) name = v === 1 ? 'rok' : Number.isInteger(v) && v % 10 >= 2 && v % 10 <= 4 && (v % 100 < 12 || v % 100 > 14) ? 'lata' : 'lat';
+  if (u === 86400 && v !== 1) name = 'dni';
+  return `${String(v).replace('.', ',')} ${name}`;
+}
+function warpPresets() { const a = Array.isArray(SET.warpPresets) ? SET.warpPresets.filter((w) => w >= WARP_MIN && w <= WARP_MAX) : []; return [...new Set(a)].sort((x, y) => x - y); }
+function buildWarpChips() {
+  const box = $('warpChips'); box.innerHTML = '';
+  for (const w of warpPresets()) { const b = document.createElement('button'); b.textContent = fmtPreset(w); b.dataset.w = w; b.title = fmtRate(w); b.onclick = () => setWarp(w); box.appendChild(b); }
+  const ed = document.createElement('button'); ed.className = 'chip-edit'; ed.title = 'Własne przyciski prędkości (Ustawienia)'; ed.innerHTML = icon('edit');
+  ed.onclick = () => { openSettings(); $('setWarpSection').scrollIntoView({ block: 'start' }); $('setWarpNum').focus(); };
+  box.appendChild(ed);
+  setWarp(warp);
+}
+buildWarpChips();
+$('warpChips').addEventListener('wheel', (e) => { if (e.currentTarget.scrollWidth > e.currentTarget.clientWidth) { e.preventDefault(); e.currentTarget.scrollLeft += e.deltaY || e.deltaX; } }, { passive: false });
 $('warpSlider').oninput = (e) => setWarp(WARP_MIN * Math.pow(WARP_MAX / WARP_MIN, e.target.value / 1000));
 // fine control: buttons and the mouse wheel over the slider change the speed in small steps
 $('warpDown').onclick = () => setWarp(warp / 1.25);
@@ -1713,7 +1773,7 @@ $('warpUp').onclick = () => setWarp(warp * 1.25);
 $('warpSlider').addEventListener('wheel', (e) => { e.preventDefault(); setWarp(warp * Math.pow(1.08, -Math.sign(e.deltaY))); }, { passive: false });
 // exact value: click the speed label and type it
 $('warpLabel').onclick = () => {
-  const ed = $('warpEdit'), units = [31557600, 2629800, 604800, 86400, 3600, 60, 1];
+  const ed = $('warpEdit'), units = [31557600000, 31557600, 2629800, 604800, 86400, 3600, 60, 1];
   const u = units.find((x) => warp >= x) || 1;
   $('warpUnit').value = String(u); $('warpNum').value = +(warp / u).toPrecision(4);
   ed.classList.toggle('show'); if (ed.classList.contains('show')) { $('warpNum').focus(); $('warpNum').select(); }
@@ -1884,38 +1944,152 @@ const _q = new THREE.Quaternion();
 const scr = {};
 let mainStar = null;
 
+// ---------------------------------------------------------------- light sources
+// Luminosity in solar units. Stars: Stefan-Boltzmann from radius and temperature (a pulsar or a white dwarf
+// is faint, a giant is bright; the old mass^3.5 guess ranked them wrongly). Black holes shine through their
+// accretion disk: L = (Eddington ratio) x L_Edd, with L_Edd = 3.28e4 L_sun per solar mass, plus the flare of
+// whatever they are swallowing right now (a tidal disruption runs above the Eddington limit).
+const L_EDD = 3.28e4, M_SUN_GM = SUN_GM;
+function srcLum(b) {
+  const i = b.index;
+  if (b.star) return (sim.rad[i] / 695700) ** 2 * ((b.def.teff || 5772) / 5772) ** 4;
+  if (b.blackHole) {
+    const m = sim.gm[i] / M_SUN_GM;
+    return L_EDD * m * ((b.def.agn ?? (b.def.fx === 'quasar' ? 0.3 : 1e-6)) + Math.min(4, b._flare || 0) * 0.5);
+  }
+  return 0;
+}
+// radius of the glowing region: a star's photosphere, the inner accretion disk of a hole (~6 Schwarzschild radii)
+const srcRadius = (b) => b.blackHole ? sim.rad[b.index] * 6 : sim.rad[b.index];
+const isSource = (s) => s.star || (s.blackHole && !!s.vis?.disk);
 function brightestStarFor(i) {
   let best = null, bf = -1;
   for (const s of sim.bodies) {
-    if (!s.star || s.index === i) continue;
+    if (!isSource(s) || s.index === i) continue;
     const d2 = (sim.px[s.index] - sim.px[i]) ** 2 + (sim.py[s.index] - sim.py[i]) ** 2 + (sim.pz[s.index] - sim.pz[i]) ** 2;
-    const f = Math.pow(sim.gm[s.index] / SUN_GM, 3.5) / d2;
+    const f = srcLum(s) / d2;
     if (f > bf) { bf = f; best = s; }
   }
   return best;
 }
+
+// ---------------------------------------------------------------- shadow casters
+// Every occluder is an ellipsoid: a world-space offset from its centre times M lands in the unit sphere.
+// Round bodies: M = I / r. A tidally stretched body (the Moon falling onto the Earth, a star being shredded)
+// and an irregular asteroid get their real shape, so their shadows stretch and turn with them.
+let visFrame = 0;
+const _om = new THREE.Matrix4(), _om2 = new THREE.Matrix4(), _o0 = new THREE.Vector3();
+function shapeAxes(v) { // semi-axes of an irregular mesh (unit mean radius): for points on a sphere <x^2> = a^2 / 3
+  const g = v.mesh.geometry;
+  if (v.shapeAxGeo === g) return v.shapeAx;
+  const pa = g.attributes.position; let x = 0, y = 0, z = 0;
+  for (let k = 0; k < pa.count; k++) { x += pa.getX(k) ** 2; y += pa.getY(k) ** 2; z += pa.getZ(k) ** 2; }
+  v.shapeAxGeo = g; v.shapeAx = new THREE.Vector3(Math.sqrt(3 * x / pa.count), Math.sqrt(3 * y / pa.count), Math.sqrt(3 * z / pa.count));
+  return v.shapeAx;
+}
+function occShape(c) {
+  const o = c._occ || (c._occ = { f: -1, r: 1, rMax: 1, round: true, M: new THREE.Matrix3() });
+  if (o.f === visFrame) return o;
+  o.f = visFrame;
+  const v = c.vis, r = v ? v.mesh.scale.x : sim.rad[c.index];
+  o.r = r;
+  const ax = v && v.irregular ? shapeAxes(v) : null;
+  if (!v || (!v.tidal && !ax)) { o.round = true; o.rMax = r; o.M.identity().multiplyScalar(1 / r); return o; }
+  o.round = false;
+  _om.compose(_o0, v.group.quaternion, v.group.scale).multiply(_om2.compose(_o0, v.mesh.quaternion, v.mesh.scale));
+  if (ax) _om.multiply(_om2.makeScale(ax.x, ax.y, ax.z));
+  o.M.setFromMatrix4(_om).invert();
+  const gs = v.group.scale;
+  o.rMax = r * Math.max(gs.x, gs.y, gs.z) * (ax ? Math.max(ax.x, ax.y, ax.z) : 1);
+  return o;
+}
+// fraction of a source disc hidden by occluder c, seen from scene point 'from' (same maths as occCover in the shaders)
+const _ocq = new THREE.Vector3(), _ocd = new THREE.Vector3(), _oce = new THREE.Vector3();
+function occCoverCPU(from, sd, dS, aS, c) {
+  const o = occShape(c);
+  _oce.copy(c.vis.group.position).sub(from);
+  const t = _oce.dot(sd);
+  if (t <= 0 || t > dS) return 0;
+  const dO = _oce.length(), perp = Math.sqrt(Math.max(dO * dO - t * t, 0));
+  let rEff = o.r;
+  if (!o.round && perp > o.r * 1e-3) {
+    _ocq.copy(_oce).negate().applyMatrix3(o.M); _ocd.copy(sd).applyMatrix3(o.M);
+    const qd = _ocq.dot(_ocd), m = Math.sqrt(Math.max(_ocq.lengthSq() - qd * qd / _ocd.lengthSq(), 0));
+    if (m > 1e-6) rEff = perp / m;
+  }
+  const aO = Math.asin(Math.min(1, rEff / dO)), sep = Math.atan2(perp, t);
+  if (sep >= aS + aO) return 0;
+  const full = aO >= aS ? 1 : (aO * aO) / (aS * aS), lo = Math.abs(aS - aO);
+  return sep <= lo ? full : full * (1 - THREE.MathUtils.smoothstep(sep, lo, aS + aO));
+}
 function occludersFor(b, star) {
   const i = b.index, si = star.index;
   const P = sim.pos(i), toS = sub(sim.pos(si), P), dS = len(toS), sd = scale(toS, 1 / dS);
+  const rS = srcRadius(star), rB = b.vis && b.vis.group.scale ? sim.rad[i] * Math.max(b.vis.group.scale.x, 1) : sim.rad[i];
   const out = [];
   for (const c of sim.bodies) {
-    if (c === b || c.star || c.vis?.probe) continue; // spacecraft are far too small to shade a planet (and too small for the shader's angular test)
+    if (c === b || c === star || !c.vis || c.vis.probe || c.hidden) continue; // spacecraft are far too small to shade a planet (and too small for the shader's angular test)
     const rc = sub(sim.pos(c.index), P);
     const t = dot(rc, sd);
     if (t <= 0 || t >= dS) continue;
-    const perp = len(sub(rc, scale(sd, t)));
-    if (perp < sim.rad[c.index] + sim.rad[i] + sim.rad[si] * t / (dS - t)) out.push({ c, size: sim.rad[c.index] / t });
+    const perp = len(sub(rc, scale(sd, t))), rcMax = occShape(c).rMax;
+    if (perp < rcMax + rB + rS * t / (dS - t)) out.push({ c, size: rcMax / t });
   }
   out.sort((x, y) => y.size - x.size);
   return out.slice(0, MAX_OCC).map((o) => o.c);
 }
+function fillOcc(uOcc, uOccM, list, k0 = 0) {
+  let k = k0;
+  for (const c of list) {
+    if (k >= MAX_OCC) break;
+    const o = occShape(c);
+    uOcc[k].set(c.vis.group.position.x, c.vis.group.position.y, c.vis.group.position.z, o.r);
+    uOccM[k].copy(o.M); k++;
+  }
+  return k;
+}
 function setShadowUniforms(u, star, occ, extraOcc) {
   u.uShadowsOn.value = S.shadows ? 1 : 0;
-  toThree(sub(sim.pos(star.index), origin), u.uSunPos.value);
-  u.uSunR.value = sim.rad[star.index];
-  const all = extraOcc ? [extraOcc, ...occ].slice(0, MAX_OCC) : occ;
-  all.forEach((c, k) => { toThree(sub(sim.pos(c.index), origin), _a); u.uOcc.value[k].set(_a.x, _a.y, _a.z, sim.rad[c.index]); });
-  u.uOccN.value = all.length;
+  u.uSunPos.value.copy(star.vis.group.position);
+  u.uSunR.value = srcRadius(star);
+  u.uOccN.value = fillOcc(u.uOcc.value, u.uOccM.value, extraOcc ? [extraOcc, ...occ] : occ);
+}
+// lighting of one planet / moon / asteroid, done after every body has been moved and shaped this frame
+function lightBody(b) {
+  const i = b.index, v = b.vis, R = b.rShow != null ? b.rShow : sim.rad[i];
+  const star = brightestStarFor(i);
+  if (!star || !star.vis) { if (v.atm) v.atm.visible = false; return; }
+  const occ = S.shadows ? occludersFor(b, star) : [];
+  setShadowUniforms(v.u, star, occ);
+  if (v.cu) setShadowUniforms(v.cu, star, occ);
+  if (v.ru) setShadowUniforms(v.ru, star, occ, b);
+  const sdir = norm(sub(sim.pos(star.index), sim.pos(i)));
+  toThree(sdir, v.u.uSunDirView.value).transformDirection(camera.matrixWorldInverse);
+  if (v.ring && S.shadows) {
+    v.u.uRingOn.value = 1;
+    v.u.uRingN.value.set(0, 1, 0).applyQuaternion(v.mesh.quaternion).applyQuaternion(v.group.quaternion).normalize();
+    v.u.uRingC.value.copy(v.group.position);
+    v.u.uRingR.value.set(b.def.rings.inner, b.def.rings.outer);
+  } else v.u.uRingOn.value = 0;
+  if (v.atm) {
+    const au = v.atm.material.uniforms;
+    v.atm.visible = S.atmo;
+    au.uCam.value.copy(camera.position).sub(v.group.position).divideScalar(R);
+    toThree(sdir, au.uSun.value);
+    const inside = au.uCam.value.length() < au.uAtm.value * 1.0005;
+    v.atm.material.side = inside ? THREE.BackSide : THREE.FrontSide;
+    v.atm.scale.setScalar(R * au.uAtm.value);
+    au.uVis.value = inside && S.shadows ? 0.02 + 0.98 * sunOcclusion(star, b) : 1;
+    // a moon's shadow also darkens the air above the ground it falls on
+    let k = 0;
+    if (S.shadows) for (const c of occ) {
+      const o = occShape(c);
+      au.uAOcc.value[k].copy(c.vis.group.position).sub(v.group.position).divideScalar(R).setW(o.r / R);
+      au.uAOccM.value[k].copy(o.M).multiplyScalar(R); k++;
+    }
+    au.uAOccN.value = k;
+    au.uSunA.value = Math.asin(Math.min(1, srcRadius(star) / star.vis.group.position.distanceTo(v.group.position)));
+  }
 }
 
 function updateVisuals(frame, dtReal, tSec) {
@@ -1924,8 +2098,9 @@ function updateVisuals(frame, dtReal, tSec) {
   const focal = H / (2 * Math.tan(THREE.MathUtils.degToRad(camera.fov / 2)));
   const labelBoxes = [];
   if (frame % 20 === 0) computePrimaries();
+  visFrame++;
   mainStar = brightestStarFor(focus.index) || sim.bodies.find((b) => b.star);
-  const bhs = [], lit = [];
+  const bhs = [], lit = [], hot = [], lightJobs = [];
 
   for (const b of sim.bodies) {
     const i = b.index, v = b.vis;
@@ -1985,6 +2160,7 @@ function updateVisuals(frame, dtReal, tSec) {
         v.tidal = true;
       } else if (v.tidal) { v.group.quaternion.identity(); v.group.scale.set(1, 1, 1); v.tidal = false; }
     }
+    if (b._occ) b._occ.f = -1; // shape changed this frame: shadows must not use a cached one
     if (b.def.type === 'comet' || b.def.comet) updateCometFx(b, v);
 
     const camDistB = camera.position.distanceTo(v.group.position);
@@ -2020,7 +2196,7 @@ function updateVisuals(frame, dtReal, tSec) {
       const s = Math.max(R * 5, camDistB * 0.03 * gf);
       v.glow.scale.set(s, s, 1);
       v.glowFar = THREE.MathUtils.smoothstep(lg, -18, -13);
-      if (v.light) lit.push([v.light, lg, v]);
+      if (v.light) lit.push([v.light, lg, v, b]);
       if (v.beams) { const L = Math.max(R * 4000, camDistB * 0.35); v.beams.scale.setScalar(L); v.beams.rotation.y = tSec * (v.beamKind === 'magnetar' ? 1.2 : 4.0); }
       const sv = sunOcclusion(b);
       v.sunVis = sv;
@@ -2033,33 +2209,17 @@ function updateVisuals(frame, dtReal, tSec) {
         v.flare.scale.set(s, s, 1); v.flare.material.opacity = Math.min(1, fl * 0.8); v.flare.visible = fl > 0;
       }
       if (v.beams) { const L = Math.max(R * 3e5, camDistB * 0.6); v.beams.scale.setScalar(L); }
+      // the accretion disk is a light source: a quasar outshines its whole galaxy and lights planets near it
+      const Lbh = v.disk ? srcLum(b) : 0;
+      if (Lbh > 0) {
+        if (!v.light) v.light = { color: new THREE.Color(), intensity: 3.4 };
+        const act = THREE.MathUtils.smoothstep(Math.log10(Lbh / (L_EDD * sim.gm[i] / M_SUN_GM)), -5, -0.5); // dim, cool flow -> hot, blue-white quasar
+        v.light.color.setRGB(1.0, 0.7 + 0.25 * act, 0.42 + 0.53 * act);
+        lit.push([v.light, Math.log10(Math.max(1e-40, Lbh / (camDistB / AU) ** 2)), v, b]);
+      }
       bhs.push(b);
     } else {
-      const star = brightestStarFor(i);
-      if (star) {
-        const occ = S.shadows ? occludersFor(b, star) : [];
-        setShadowUniforms(v.u, star, occ);
-        if (v.cu) setShadowUniforms(v.cu, star, occ);
-        if (v.ru) setShadowUniforms(v.ru, star, occ, b);
-        const sdir = norm(sub(sim.pos(star.index), sim.pos(i)));
-        toThree(sdir, v.u.uSunDirView.value).transformDirection(camera.matrixWorldInverse);
-        if (v.ring && S.shadows) {
-          v.u.uRingOn.value = 1;
-          v.u.uRingN.value.copy(_b).normalize();
-          v.u.uRingC.value.copy(v.group.position);
-          v.u.uRingR.value.set(b.def.rings.inner, b.def.rings.outer);
-        } else v.u.uRingOn.value = 0;
-        if (v.atm) {
-          const au = v.atm.material.uniforms;
-          v.atm.visible = S.atmo;
-          au.uCam.value.copy(camera.position).sub(v.group.position).divideScalar(R);
-          toThree(sdir, au.uSun.value);
-          const inside = au.uCam.value.length() < au.uAtm.value * 1.0005;
-          v.atm.material.side = inside ? THREE.BackSide : THREE.FrontSide;
-          v.atm.scale.setScalar(R * au.uAtm.value);
-          au.uVis.value = inside && S.shadows ? 0.02 + 0.98 * sunOcclusion(star, b) : 1;
-        }
-      } else if (v.atm) v.atm.visible = false;
+      lightJobs.push(b);
       if (v.terrain) {
         v.u.uHeight.value.z = S.relief / R;
         const want = camDistB < R * 3.5 ? ultraSphere() : SPHERE_HI; // dense mesh only near the surface
@@ -2080,6 +2240,13 @@ function updateVisuals(frame, dtReal, tSec) {
         v.u.uHeatD.value.set(_a.x, _a.y, _a.z, Math.cos(ang));
       } else v.u.uHeatD.value.set(0, 1, 0, -2);
       v.u.uTime.value = tSec;
+      // a molten world glows (blackbody, ~600-2300 K like the shader's lava) and lights its moons and debris
+      const hl = Math.min(2, b.heatShow || 0);
+      if (hl > 0.03 && !tooFar && !b.hidden) {
+        const T = 600 + 850 * hl, tt = Math.min(1, hl / 2);
+        const frac = hs && ang < Math.PI - 1e-3 && b.heat > 0.004 ? (1 - Math.cos(ang)) / 2 : 1; // share of the surface that is molten
+        hot.push({ v, b, L: (R / 695700) ** 2 * (T / 5772) ** 4 * frac * 0.6, d: camDistB, color: new THREE.Color(1, 0.18 + 0.62 * tt * tt, 0.03 + 0.4 * tt ** 3) });
+      }
     }
 
     const showOrbit = S.orbits && daySky < 0.4 && styleOf(b).orbit !== false && (!(b.def.sbKind || b.gen > 0) || S.smallOrbits || b === focus || selection.has(b)) && b.primary && sim.bodies.includes(b.primary) && (b !== focus || cam.dist > R * 60) && !(b.star && !b.primary.star && false);
@@ -2117,6 +2284,8 @@ function updateVisuals(frame, dtReal, tSec) {
     }
   }
 
+  for (const b of lightJobs) lightBody(b);
+
   // gravitational lensing (thin point lens, background at infinity)
   const lu = lensPass.uniforms;
   let n = 0;
@@ -2144,14 +2313,39 @@ function updateVisuals(frame, dtReal, tSec) {
   setForeground(fg);
 
   // starlight: the star that dominates where the camera is lights the scene at full strength, others by how much
-  // of their light arrives there, so a planet of Proxima is lit by Proxima and not by the Sun 4 light years away
+  // of their light arrives there, so a planet of Proxima is lit by Proxima and not by the Sun 4 light years away.
+  // Light sources are stars and shining black holes (quasars, accretion flares); molten bodies add their own
+  // glow with a real inverse-square falloff, measured against the dominant source.
   let lmax = -Infinity; for (const [, lg] of lit) lmax = Math.max(lmax, lg);
-  for (const [L, lg] of lit) L.intensity = 3.4 * Math.sqrt(Math.min(1, 10 ** (lg - lmax)));
-  lit.sort((a, b) => b[1] - a[1]);
+  if (!isFinite(lmax)) lmax = 0;
+  const srcs = [], glows = [];
+  for (const [L, lg, lv, lb] of lit) {
+    L.intensity = 3.4 * Math.sqrt(Math.min(1, 10 ** (lg - lmax)));
+    if (lv.group.visible) srcs.push({ v: lv, color: L.color, I: L.intensity, w: L.intensity, decay: 0, r: srcRadius(lb) });
+  }
+  const Fmain = 10 ** lmax; // flux of the dominant source at the camera, L_sun / AU^2
+  for (const h of hot) {
+    const w = 3.4 * h.L / (h.d / AU) ** 2 / Fmain;
+    if (w > 2e-3) glows.push({ v: h.v, color: h.color, I: 3.4 * h.L * AU * AU / Fmain, w, decay: 2, r: sim.rad[h.b.index] });
+  }
+  srcs.sort((a, b) => b.w - a.w); glows.sort((a, b) => b.w - a.w);
+  // the dominant source always keeps a slot; glowing bodies get at most two of the four
+  const slots = srcs.slice(0, 1), rest = [...srcs.slice(1), ...glows.slice(0, 2)].sort((a, b) => b.w - a.w);
+  slots.push(...rest.slice(0, STAR_LIGHTS.length - slots.length));
   for (let i = 0; i < STAR_LIGHTS.length; i++) {
-    const P = STAR_LIGHTS[i], e = lit[i];
-    if (e && e[2].group.visible) { P.position.copy(e[2].group.position); P.color.copy(e[0].color); P.intensity = e[0].intensity; }
-    else P.intensity = 0;
+    const P = STAR_LIGHTS[i], e = slots[i];
+    if (e) { P.position.copy(e.v.group.position); P.color.copy(e.color); P.intensity = e.I; P.decay = e.decay; LIGHT_U.value[i].set(P.position.x, P.position.y, P.position.z, e.r); }
+    else { P.intensity = 0; LIGHT_U.value[i].set(0, 0, 0, 0); }
+  }
+  // spacecraft, landers and rovers: shadowed by the big bodies closest to the camera (the Earth for the ISS,
+  // Mars for a rover after sunset)
+  if (mainStar && mainStar.vis) {
+    CRAFT_U.uShadowsOn.value = S.shadows ? 1 : 0;
+    CRAFT_U.uSunPos.value.copy(mainStar.vis.group.position); CRAFT_U.uSunR.value = srcRadius(mainStar);
+    const near = [];
+    for (const c of sim.bodies) if (c.vis && !c.vis.probe && !c.hidden && c.vis.group.visible) near.push([c, sim.rad[c.index] / Math.max(1e-9, camera.position.distanceTo(c.vis.group.position))]);
+    near.sort((x, y) => y[1] - x[1]);
+    CRAFT_U.uOccN.value = fillOcc(CRAFT_U.uOcc.value, CRAFT_U.uOccM.value, near.slice(0, MAX_OCC).map((x) => x[0]));
   }
   updateCosmos();
   // daylight sky: stars fade when the camera is inside a sunlit atmosphere
@@ -2194,19 +2388,12 @@ function sunOcclusion(star, exclude = null, from = camera.position) {
   const sp = star.vis.group.position;
   _d.copy(sp).sub(from);
   const dist = _d.length(); _d.divideScalar(dist);
-  const aS = sim.rad[star.index] / dist;
+  const aS = Math.asin(Math.min(1, srcRadius(star) / dist));
   let vis = 1;
   for (const c of sim.bodies) {
-    if (c === star || c === exclude || !c.vis || c.star) continue;
-    _e.copy(c.vis.group.position).sub(from);
-    const t = _e.dot(_d);
-    if (t <= 0 || t >= dist) continue;
-    const aO = sim.rad[c.index] / t;
-    const sep = Math.sqrt(Math.max(_e.lengthSq() - t * t, 0)) / t;
-    if (sep >= aS + aO) continue;
-    const full = aO >= aS ? 1 : (aO * aO) / (aS * aS);
-    const lo = Math.abs(aS - aO);
-    vis *= 1 - (sep <= lo ? full : full * (1 - (sep - lo) / (aS + aO - lo)));
+    if (c === star || c === exclude || !c.vis || c.hidden || c.vis.probe) continue;
+    vis *= 1 - occCoverCPU(from, _d, dist, aS, c);
+    if (vis <= 0) return 0;
   }
   return vis;
 }
@@ -2471,28 +2658,46 @@ function updateTools(dtReal) { updatePrediction(dtReal); updateHZ(); updateSpher
 // ================================================================ fast mode for high time warp
 // Above about 5 days per second the integrator can't follow the moons (Phobos circles Mars in 7.6 h), so moons and
 // planets of other stars, asteroids and comets switch to exact Kepler orbits around their primary; the planets and anything
-// on an unbound or grazing path stay fully N-body. It switches back off below the threshold.
-const FAST_WARP = 4e5;
-let fastOn = false, fastFrame = -99, fastN = -1;
+// on an unbound or grazing path stay fully N-body. Above 20 years per second (Mercury would go round 80 times a second)
+// the planets of the Sun ride on Kepler orbits too, unless something other than the Sun pulls on them noticeably
+// (a visiting star or black hole): then the cost per frame no longer grows with the speed, up to thousands of years per
+// second. The integrator keeps the barycentre of each star with its planets, so the Sun still wobbles. Both modes switch
+// back off below their thresholds.
+const FAST_WARP = 4e5, ULTRA_WARP = 20 * 31557600;
+let fastOn = false, fastUltra = false, fastFrame = -99, fastN = -1;
 function syncFastMode() {
-  const want = jumpGoal ? jumpGoal.total > 20 * 86400 : Math.abs(warp) >= FAST_WARP;
-  if (!want) { if (fastOn) { sim.setKepler([]); fastOn = false; } return; }
-  if (fastOn && frame - fastFrame < 30 && sim.n === fastN) return;
+  const span = jumpGoal ? jumpGoal.total : Math.abs(warp);
+  const want = jumpGoal ? span > 20 * 86400 : span >= FAST_WARP;
+  const ultra = want && (jumpGoal ? span > 50 * 31557600 : span >= ULTRA_WARP);
+  if (!want) { if (fastOn) { sim.setKepler([]); fastOn = false; fastUltra = false; } return; }
+  if (fastOn && ultra === fastUltra && frame - fastFrame < 30 && sim.n === fastN) return;
   computePrimaries();
-  const pairs = [];
+  const pairs = [], n = sim.n, gm = sim.gm;
   for (const b of sim.bodies) {
     const p = b.primary;
     if (!p || b.track || p.track || b.star || !sim.bodies.includes(p)) continue;
-    // around the central star only small bodies (asteroids, comets, dwarf planets: they barely pull on anything) ride on Kepler orbits; the planets stay N-body
-    if (!p.primary && !p.def?.sysId && sim.gm[b.index] > 1000) continue;
-    const i = b.index, j = p.index, mu = sim.gm[i] + sim.gm[j];
+    const i = b.index, j = p.index, mu = gm[i] + gm[j];
+    // around the central star only small bodies (asteroids, comets, dwarf planets: they barely pull on anything) ride on
+    // Kepler orbits; the planets stay N-body, except in the fastest mode when nothing but their star pulls on them much
+    if (!p.primary && !p.def?.sysId && gm[i] > 1000) {
+      if (!ultra) continue;
+      const pi = sim.pos(i), own = mu / dot(sub(pi, sim.pos(j)), sub(pi, sim.pos(j)));
+      let worst = 0;
+      for (let k = 0; k < n; k++) {
+        if (k === i || k === j || sim.ghost[k] || gm[k] < 1) continue;
+        const o = sim.bodies[k]; if (o.primary === b) continue; // its own moons travel with it
+        const d = sub(sim.pos(k), pi), a = gm[k] / dot(d, d);
+        if (a > worst) worst = a;
+      }
+      if (worst > 0.02 * own) continue;
+    }
     const r = sub(sim.pos(i), sim.pos(j)), v = sub(sim.vel(i), sim.vel(j)), R = len(r);
     const E = dot(v, v) / 2 - mu / R; if (E >= 0) continue; // unbound: leave it to the integrator
     const a = -mu / (2 * E), h = len(cross(r, v)), e = Math.sqrt(Math.max(0, 1 - h * h / (mu * a)));
     if (a * (1 - e) < (sim.rad[i] + sim.rad[j]) * 1.5) continue; // grazing or colliding: keep it exact
     pairs.push([i, j]);
   }
-  sim.setKepler(pairs); fastOn = true; fastFrame = frame; fastN = sim.n;
+  sim.setKepler(pairs); fastOn = true; fastUltra = ultra; fastFrame = frame; fastN = sim.n;
 }
 
 // ================================================================ main loop
@@ -2500,7 +2705,7 @@ let last = performance.now(), frame = 0, rateAvg = 0, surfUpFrame = -1;
 // CPU time per frame given to physics; shrinks when frames get slow so the view stays smooth at high time warp
 let physBudget = 12, last0 = performance.now();
 function loop(now) {
-  const dtReal = Math.min((now - last) / 1000, 0.1);
+  const dtRaw = Math.max(0, (now - last) / 1000), dtReal = Math.min(dtRaw, 0.1);
   last = now; frame++;
   const fms = (now - last0) ; last0 = now;
   if (fms > 21) physBudget = Math.max(3, physBudget * 0.85); else if (fms < 18) physBudget = Math.min(12, physBudget + 0.25);
@@ -2508,14 +2713,16 @@ function loop(now) {
   try {
     if (jumpGoal) {
       syncFastMode();
-      const did = sim.advance(jumpGoal.sign * jumpGoal.remaining, 45);
+      const did = sim.advance(jumpGoal.sign * Math.min(jumpGoal.remaining, timeRoom(jumpGoal.sign)), 45);
       debris.advance(sim, did);
       simTime += did * 1000; jumpGoal.remaining -= Math.abs(did);
       if (jumpGoal.remaining <= 1e-6) { jumpGoal = null; toast('Gotowe'); }
+      else if (timeRoom(jumpGoal.sign) <= 0) { jumpGoal = null; calendarEnd(); }
       else $('rate').textContent = `przewijanie ${Math.round((1 - jumpGoal.remaining / jumpGoal.total) * 100)}%`;
     } else if (!paused) {
       syncFastMode();
-      advanced = sim.advance(warp * direction * dtReal, physBudget);
+      const room = timeRoom(direction);
+      if (room > 0) advanced = sim.advance(Math.min(warp * dtReal, room) * direction, physBudget); else calendarEnd();
       debris.advance(sim, advanced);
       simTime += advanced * 1000;
     }
@@ -2525,7 +2732,9 @@ function loop(now) {
     processEvents();
     checkTidal(jumpGoal ? 0 : advanced);
     bhPassThrough(jumpGoal ? 0 : advanced);
-    rateAvg = rateAvg * 0.95 + (dtReal > 0 ? Math.abs(advanced) / dtReal : 0) * 0.05;
+    // measured speed of simulated time, smoothed over about half a second of real time
+    // (against the real frame time: below 10 frames per second the clock is held back and that shows here)
+    if (dtRaw > 0) { const k = 1 - Math.exp(-dtRaw / 0.5); rateAvg += (Math.abs(advanced) / dtRaw - rateAvg) * k; }
     if (!sim.bodies.includes(focus)) focus = sim.bodies[0];
     if (focus) {
       updateCamera(dtReal);
@@ -2550,10 +2759,10 @@ function loop(now) {
     recordHistory(now);
     if (frame % 5 === 0 && focus) {
       const d = new Date(simTime);
-      $('date').textContent = isNaN(d) ? '—' : d.toLocaleDateString('pl-PL', { year: 'numeric', month: 'long', day: 'numeric' });
-      if (!isNaN(d)) $('dateBtnText').textContent = d.toLocaleString('pl-PL', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' });
+      $('date').textContent = isNaN(d) ? '—' : fmtDay(d);
+      if (!isNaN(d)) $('dateBtnText').textContent = fmtDayShort(d);
       $('time').textContent = isNaN(d) ? '' : d.toLocaleTimeString('pl-PL') + ' czasu lokalnego';
-      if (!jumpGoal) { $('rate').textContent = paused ? 'pauza' : (rateAvg < warp * 0.85 && warp > 100 ? `realnie ${fmtRate(rateAvg)}` : fastOn ? 'tryb szybki' : ''); $('rate').title = fastOn ? 'Przy dużej prędkości czasu księżyce i planety innych gwiazd poruszają się po dokładnych orbitach Keplera wokół swojego ciała, a planety wokół Słońca są liczone w pełni (N-ciał). „Realnie” pokazuje, ile czasu symulacji naprawdę mija na sekundę, gdy komputer nie nadąża.' : ''; }
+      if (!jumpGoal) showRate();
       updateInfo();
     }
   } catch (err) { console.error(err); }
@@ -2568,7 +2777,7 @@ applyOpts();
 updateUndoButtons();
 initHD();
 $('driveBtn').onclick = () => { if (focus?.def?.probe) enterDrive(focus.def.probe); };
-window.__solar = { renderer, get drive() { return drive; }, enterDrive: (...a) => enterDrive(...a), exitDrive: () => exitDrive(false), enterWalk: (la, lo, id) => enterWalk(la, lo, '', bodyById(id)), latLonAt: (x, y, id) => latLonAt(x, y, bodyById(id)), get terrQ() { return terrQ; }, camPos: () => camera.position.toArray(), get terrains() { return terrains; }, focusNow: (id, d) => { const b = sim.bodies.find((x) => x.id === id); focus = b; transition = null; cam.dist = cam.distT = d || b.radius * 4; buildInfo(); }, sim, scene, get focus() { return focus; }, setFocus, cam, setWarp, togglePause, resetToDate, S, api, undo, redo, debris, composer, jump, get selection() { return selection; }, get pred() { return predShown; }, trip: { start: (id) => startTrip(id), get state() { return trip; }, lock: (id) => lockOn(id), scale: (i) => zoomToScale(i), get cosmos() { return cosmos; }, materialize: (id) => materialize(tripFind(id)) }, spawnCatalog: (id, rel) => { const b = spawnPreset(CATALOG.find((c) => c.id === id), rel || [0, 0, 0], [0, 0, 0]); afterStructureChange(); return b.id; }, get free() { return free; }, get walk() { return walk; }, walkSet: (o) => { if (walk) Object.assign(walk, o); }, get ground() { return ground; }, shipView: (x, y, z, rx, ry) => { shipGroup.position.set(x, y, z); if (free?.ship) { free.ship.fixView = [x, y, z, rx, ry]; } } };
+window.__solar = { get simTime() { return simTime; }, get rateAvg() { return rateAvg; }, get fastOn() { return fastOn; }, renderer, get drive() { return drive; }, enterDrive: (...a) => enterDrive(...a), exitDrive: () => exitDrive(false), enterWalk: (la, lo, id) => enterWalk(la, lo, '', bodyById(id)), latLonAt: (x, y, id) => latLonAt(x, y, bodyById(id)), get terrQ() { return terrQ; }, camPos: () => camera.position.toArray(), get terrains() { return terrains; }, focusNow: (id, d) => { const b = sim.bodies.find((x) => x.id === id); focus = b; transition = null; cam.dist = cam.distT = d || b.radius * 4; buildInfo(); }, sim, scene, get focus() { return focus; }, setFocus, cam, setWarp, togglePause, resetToDate, S, api, undo, redo, debris, composer, jump, get selection() { return selection; }, get pred() { return predShown; }, trip: { start: (id) => startTrip(id), get state() { return trip; }, lock: (id) => lockOn(id), scale: (i) => zoomToScale(i), get cosmos() { return cosmos; }, materialize: (id) => materialize(tripFind(id)) }, spawnCatalog: (id, rel) => { const b = spawnPreset(CATALOG.find((c) => c.id === id), rel || [0, 0, 0], [0, 0, 0]); afterStructureChange(); return b.id; }, get free() { return free; }, get walk() { return walk; }, walkSet: (o) => { if (walk) Object.assign(walk, o); }, get ground() { return ground; }, shipView: (x, y, z, rx, ry) => { shipGroup.position.set(x, y, z); if (free?.ship) { free.ship.fixView = [x, y, z, rx, ry]; } } };
 // pre-compile the shaders used by collision fragments and flashes so the first impact does not hitch
 try {
   const warm = buildVisual({ id: 'frag_warm', gen: 1, radius: 1, color: '#c98a5a', GM: 1, def: { type: 'custom', procedural: { base: '#6b4a34', light: '#d8a070', dark: '#2a1a12', craters: 0.4 } } }, quality);
@@ -2729,8 +2938,32 @@ function commit() { saveSettings(); applySettings(); }
 function openSettings() {
   $('setTrail').value = SET.trailLen; $('setOrbit').value = SET.orbitOpacity; $('setLabel').value = SET.labelSize;
   $('setUi').value = SET.uiScale; $('setFov').value = SET.fov; $('setSens').value = SET.mouseSens; $('setZoom').value = SET.zoomSens ?? 1; $('setInvert').checked = SET.invertZoom;
-  applySettings(); $('settingsOverlay').classList.add('show');
+  applySettings(); buildWarpPresetEditor(); $('settingsOverlay').classList.add('show');
 }
+// Settings > time speed buttons: remove with the cross, add a value with its unit, or go back to the default list
+function buildWarpPresetEditor() {
+  const box = $('setWarpList'); box.innerHTML = '';
+  for (const w of warpPresets()) {
+    const t = document.createElement('span'); t.className = 'preset-tag';
+    t.innerHTML = `<span>${fmtPreset(w)}</span><button title="Usuń ten przycisk">${icon('close')}</button>`;
+    t.querySelector('button').onclick = () => { SET.warpPresets = warpPresets().filter((x) => x !== w); saveSettings(); buildWarpPresetEditor(); buildWarpChips(); };
+    box.appendChild(t);
+  }
+  if (!box.children.length) box.innerHTML = '<span class="dim">Brak przycisków. Dodaj pierwszy poniżej.</span>';
+}
+function addWarpPreset() {
+  const w = +$('setWarpNum').value * +$('setWarpUnit').value;
+  if (!(w > 0)) { $('setWarpNum').focus(); return; }
+  const c = Math.max(WARP_MIN, Math.min(WARP_MAX, w));
+  if (c !== w) toast(`Prędkość musi być od 1 s / s do ${fmtRate(WARP_MAX)}: ustawiono ${fmtRate(c)}`);
+  const list = warpPresets();
+  if (list.length >= 16) { toast('Najwyżej 16 przycisków: usuń któryś, żeby dodać nowy'); return; }
+  SET.warpPresets = [...list, c]; saveSettings(); buildWarpPresetEditor(); buildWarpChips();
+  $('setWarpNum').value = ''; $('setWarpNum').focus();
+}
+$('setWarpAdd').onclick = addWarpPreset;
+$('setWarpNum').addEventListener('keydown', (e) => { e.stopPropagation(); if (e.key === 'Enter') addWarpPreset(); });
+$('setWarpDefault').onclick = () => { SET.warpPresets = [...SET_DEFAULT.warpPresets]; saveSettings(); buildWarpPresetEditor(); buildWarpChips(); };
 const bindRange = (id, key) => { $(id).oninput = (e) => { SET[key] = +e.target.value; commit(); }; };
 bindRange('setTrail', 'trailLen'); bindRange('setOrbit', 'orbitOpacity'); bindRange('setLabel', 'labelSize');
 bindRange('setFov', 'fov'); bindRange('setSens', 'mouseSens'); bindRange('setZoom', 'zoomSens');
@@ -2743,7 +2976,7 @@ $('setUi').onchange = (e) => { SET.uiScale = +e.target.value; commit(); };
 $('setUi').oninput = (e) => { $('setUiVal').textContent = Math.round(+e.target.value * 100) + '%'; };
 $('setInvert').onchange = (e) => { SET.invertZoom = e.target.checked; commit(); };
 document.querySelectorAll('#setLineMode button').forEach((b) => { b.onclick = () => { SET.lineMode = b.dataset.v; commit(); }; });
-$('setReset').onclick = () => { Object.assign(SET, SET_DEFAULT); openSettings(); saveSettings(); syncViewZoom(); };
+$('setReset').onclick = () => { Object.assign(SET, SET_DEFAULT, { warpPresets: [...SET_DEFAULT.warpPresets] }); openSettings(); saveSettings(); syncViewZoom(); buildWarpChips(); };
 $('settingsClose').onclick = $('settingsDone').onclick = () => $('settingsOverlay').classList.remove('show');
 $('settingsOverlay').onclick = (e) => { if (e.target.id === 'settingsOverlay') e.currentTarget.classList.remove('show'); };
 hydrateIcons();
@@ -3471,12 +3704,12 @@ function updateShipModel(dt) {
   shipModel.update(sh.burn, performance.now() / 1000);
   // sunlight in camera space: direction to the brightest star
   let best = null, bl = -1;
-  for (const b of sim.bodies) if (b.star) { const d2 = (sim.px[b.index] - origin[0]) ** 2 + (sim.py[b.index] - origin[1]) ** 2 + (sim.pz[b.index] - origin[2]) ** 2; const l = (b.GM || 1) / d2; if (l > bl) { bl = l; best = b; } }
+  for (const b of sim.bodies) if (isSource(b)) { const d2 = (sim.px[b.index] - origin[0]) ** 2 + (sim.py[b.index] - origin[1]) ** 2 + (sim.pz[b.index] - origin[2]) ** 2; const l = srcLum(b) / d2; if (l > bl) { bl = l; best = b; } }
   if (best) {
     toThree(sub(sim.pos(best.index), origin), _sv).normalize();
     _sq.copy(camera.quaternion).invert(); _sv.applyQuaternion(_sq);
     shipSun.position.copy(_sv).multiplyScalar(20).add(shipGroup.position); shipSun.target.position.copy(shipGroup.position);
-    shipSun.intensity = 3.4;
+    shipSun.intensity = 3.4 * (best.vis && S.shadows ? sunOcclusion(best) : 1); // flying through a planet's shadow goes dark
   } else shipSun.intensity = 0.4;
 }
 function renderShip() {
@@ -4514,7 +4747,7 @@ setTimeout(fetchLive, 4000); setInterval(fetchLive, 30 * 60000);
 function untrack(b) {
   if (!b || !b.track) return;
   if (b.hidden) return;
-  b.track = null; sim.ghost[b.index] = 0;
+  b.track = null; sim.ghost[b.index] = 0; sim._lN = -1;
   const L = probeLines.get(b.id); if (L) L.visible = false;
   toast(`${b.name} leci teraz według fizyki symulacji (nie trzyma się już prawdziwej trajektorii). Ctrl+Z przywraca.`);
 }
