@@ -13,9 +13,13 @@ export const BODIES = [
     pole: [286.13, 63.87], W0: 84.176, Wd: 14.1844, texture: T + '2k_sun.jpg', hd: '8k_sun.jpg', color: '#ffcc66', emissive: true, luminosity: 1 },
 
   { name: 'Merkury', id: 'mercury', type: 'planet', GM: 22031.868, radius: 2439.7,
-    pole: [281.0103, 61.4155], W0: 329.5988, Wd: 6.1385108, texture: T + '2k_mercury.jpg', hd: '8k_mercury.jpg', color: '#a8a39c', albedo: 0.088, bump: true },
+    pole: [281.0103, 61.4155], W0: 329.5988, Wd: 6.1385108, texture: T + 'surf/mercury_color.jpg', color: '#a8a39c', albedo: 0.088,
+    terrain: { height: T + 'surf/mercury.dem', lo: -5.4000, hi: 60.1350, normal: T + 'surf/mercury_normal.jpg' },
+    terrainSrc: { dem: T + 'surf/mercury.dem', aux: T + 'surf/mercury_aux.png', color: T + 'surf/mercury_color.jpg' } },
   { name: 'Wenus', id: 'venus', type: 'planet', GM: 324858.592, radius: 6051.8,
     pole: [272.76, 67.16], W0: 160.20, Wd: -1.4813688, texture: T + '8k_venus_magellan.jpg', color: '#e8c68a', albedo: 0.76,
+    terrain: { height: T + 'surf/venus.dem', lo: -2.9000, hi: 62.6350, normal: T + 'surf/venus_normal.jpg' },
+    terrainSrc: { dem: T + 'surf/venus.dem', aux: T + 'surf/venus_aux.png', color: T + '8k_venus_magellan.jpg' },
     atmosphere: { height: 250, Hr: 15.9, Hm: 4, rayleigh: [9e-6, 7.5e-6, 3.6e-6], mie: 9e-6, g: 0.7, sun: 8 } },
   { name: 'Ziemia', id: 'earth', type: 'planet', GM: 398600.435, radius: 6371.0,
     pole: [0, 90], W0: 190.147, Wd: 360.9856235, texture: T + '4k_earth_bmng.jpg', hd: '8k_earth_daymap.jpg', color: '#4f86f7', albedo: 0.306, ocean: true,
@@ -23,8 +27,9 @@ export const BODIES = [
     night: T + '2k_earth_nightmap.jpg', hdNight: '8k_earth_nightmap.jpg', clouds: T + '2k_earth_clouds.jpg', hdClouds: '8k_earth_clouds.jpg',
     atmosphere: { height: 100, Hr: 8, Hm: 1.2, rayleigh: [5.8e-6, 13.5e-6, 33.1e-6], mie: 21e-6, g: 0.76, sun: 11 } },
   { name: 'Mars', id: 'mars', type: 'planet', GM: 42828.375, radius: 3389.5,
-    pole: [317.269, 54.432], W0: 176.049, Wd: 350.89198226, texture: T + '2k_mars.jpg', hd: '8k_mars.jpg', color: '#d0603a', albedo: 0.25,
-    terrain: { height: T + 'mars_height.png', lo: -10, hi: 23, normal: T + 'mars_normal.jpg' },
+    pole: [317.269, 54.432], W0: 176.049, Wd: 350.89198226, texture: T + 'surf/mars_color.jpg', color: '#d0603a', albedo: 0.25,
+    terrain: { height: T + 'surf/mars.dem', lo: -8.2000, hi: 57.3350, normal: T + 'surf/mars_normal.jpg' },
+    terrainSrc: { dem: T + 'surf/mars.dem', aux: T + 'surf/mars_aux.png', color: T + 'surf/mars_color.jpg' },
     atmosphere: { height: 70, Hr: 11.1, Hm: 6, rayleigh: [6e-6, 3.5e-6, 1.6e-6], mie: 12e-6, g: 0.65, sun: 9 } },
   { name: 'Jowisz', id: 'jupiter', type: 'planet', GM: 126686531.9, radius: 69911,
     pole: [268.057, 64.495], W0: 284.95, Wd: 870.536, texture: T + '2k_jupiter.jpg', hd: '8k_jupiter.jpg', color: '#d9b38c', albedo: 0.503 },
@@ -40,8 +45,9 @@ export const BODIES = [
 
   // Moons from accurate ephemerides
   { name: 'Księżyc', id: 'moon', type: 'moon', parent: 'earth', GM: 4902.800, radius: 1737.4,
-    locked: true, texture: T + '2k_moon.jpg', hd: '8k_moon.jpg', color: '#cfcfcf', albedo: 0.11,
-    terrain: { height: T + 'moon_height.png', lo: -9.5, hi: 11, normal: T + 'moon_normal.jpg' } },
+    locked: true, texture: T + 'surf/moon_color.jpg', color: '#cfcfcf', albedo: 0.11,
+    terrain: { height: T + 'surf/moon.dem', lo: -9.2, hi: -9.2 + 65.535, normal: T + 'surf/moon_normal.jpg' },
+    terrainSrc: { dem: T + 'surf/moon.dem', aux: T + 'surf/moon_aux.png', color: T + 'surf/moon_color.jpg' } },
   { name: 'Io', id: 'io', type: 'moon', parent: 'jupiter', GM: 5959.916, radius: 1821.6, locked: true, texture: T + 'io.jpg', bump: true, color: '#e8d25a',
     procedural: { base: '#d9c24a', light: '#f3ec9c', dark: '#8a4a1a', craters: 0, spots: 1.0 } },
   { name: 'Europa', id: 'europa', type: 'moon', parent: 'jupiter', GM: 3202.739, radius: 1560.8, locked: true, texture: T + 'europa.jpg', bump: true, color: '#d8cbb0',
@@ -120,5 +126,5 @@ export const schwarzschild = (GM) => 2 * GM / (C_LIGHT * C_LIGHT);
 export const SUN_GM = 1.32712440018e11;
 export const L_SUN = 3.828e26; // W
 // HD texture files from solarsystemscope.com (CC BY 4.0), downloaded on demand in the desktop app
-export const HD_FILES = ['8k_sun.jpg', '8k_mercury.jpg', '8k_earth_daymap.jpg', '8k_earth_nightmap.jpg', '8k_earth_clouds.jpg',
-  '8k_moon.jpg', '8k_mars.jpg', '8k_jupiter.jpg', '8k_saturn.jpg', '8k_saturn_ring_alpha.png', '8k_stars_milky_way.jpg'];
+export const HD_FILES = ['8k_sun.jpg', '8k_earth_daymap.jpg', '8k_earth_nightmap.jpg', '8k_earth_clouds.jpg',
+  '8k_jupiter.jpg', '8k_saturn.jpg', '8k_saturn_ring_alpha.png', '8k_stars_milky_way.jpg'];

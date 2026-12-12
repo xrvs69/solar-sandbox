@@ -25,7 +25,7 @@
     <button data-act="shot" title="Zrzut ekranu (F2)"><svg viewBox="0 0 24 24"><path d="M4 8h3l2-3h6l2 3h3v11H4z"/><circle cx="12" cy="13" r="3.5"/></svg></button>
     <span class="sep"></span>
     <button data-act="fly" title="Lot swobodny (V)"><svg viewBox="0 0 24 24"><path d="M12 2.5c3 2.5 4.5 6 4.5 10.5l-2 3h-5l-2-3C7.5 8.5 9 5 12 2.5z"/><circle cx="12" cy="10" r="1.8"/><path d="M9.5 16 7 20l3-1.2M14.5 16l2.5 4-3-1.2"/></svg></button>
-    <button data-act="walk" title="Stań na powierzchni Ziemi"><svg viewBox="0 0 24 24"><circle cx="12" cy="4.5" r="2"/><path d="M12 7v7M8.5 10.5 12 9l3.5 1.5M12 14l-3 6.5M12 14l3 6.5"/><path d="M3 21h18"/></svg></button>
+    <button data-act="walk" title="Stań na powierzchni: Ziemia, Księżyc, Merkury, Wenus, Mars (ta, na którą patrzysz)"><svg viewBox="0 0 24 24"><circle cx="12" cy="4.5" r="2"/><path d="M12 7v7M8.5 10.5 12 9l3.5 1.5M12 14l-3 6.5M12 14l3 6.5"/><path d="M3 21h18"/></svg></button>
     <button data-act="real" title="Prawdziwy Układ Słoneczny: usuń wszystko, co dodane lub zmienione, i wróć do dzisiejszego stanu (Ctrl+Z cofa)"><i data-icon="restore"></i></button>
     <button data-act="lock" title="Zablokuj lub odblokuj przesuwanie paneli"><i data-icon="unlock"></i></button>
     <button data-act="layout" title="Tryb układania okien: przesuń i zmień rozmiar paneli (zapisuje się)"><i data-icon="layout"></i></button>
@@ -60,6 +60,7 @@
       <div><div id="infoType" class="kicker"></div><input id="nameInput" class="name-input" spellcheck="false"></div>
       <button id="followBtn" class="icon-btn" title="Skup kamerę na obiekcie (F)"><i data-icon="target"></i></button>
     </div>
+    <button id="driveBtn" class="drive-btn" style="display:none" title="Jedź tym łazikiem po prawdziwym terenie Marsa">Steruj łazikiem</button>
     <table id="infoRows"></table>
     <h4>Właściwości <span class="dim h4note">suwaki działają na żywo</span></h4>
     <div class="field"><label>Masa</label>
@@ -243,7 +244,7 @@
 <div id="lockOn"><i class="lk-c1"></i><i class="lk-c2"></i><i class="lk-c3"></i><i class="lk-c4"></i><i class="lk-arrow"></i><span class="lk-t"><b class="lk-n"></b><span class="lk-d"></span></span></div>
 <div id="scaleChip"></div>
 <div id="walkHud" class="panel">
-  <div class="wh-top"><b>Na powierzchni Ziemi</b><span id="whPlace" class="dim"></span><button id="whExit" class="ghost">Wróć do orbity (Esc)</button></div>
+  <div class="wh-top"><b id="whTitle">Na powierzchni Ziemi</b><span id="whPlace" class="dim"></span><button id="whDrive" class="ghost" style="display:none" title="Wsiądź do łazika Perseverance w tym miejscu">Łazik</button><button id="whExit" class="ghost">Wróć do orbity (Esc)</button></div>
   <div class="wh-row">
     <select id="whPlaces" title="Przenieś się w znane miejsce"></select>
     <input id="whCoords" type="text" placeholder="szer., dł. np. 52.2297, 21.0122" title="Wpisz współrzędne i naciśnij Enter">
@@ -252,6 +253,12 @@
   <div class="wh-row"><input id="whAlt" type="range" min="0" max="1000" step="1" title="Wysokość nad terenem"><span id="whAltVal"></span></div>
   <span class="dim wh-help">WASD idziesz · Shift biegniesz · Q/E albo kółko: wysokość · przeciągnij myszą, żeby się rozejrzeć</span>
   <span class="dim wh-attr" id="whAttr"></span>
+</div>
+<div id="driveHud" class="panel">
+  <div class="wh-top"><b id="drName">Łazik na Marsie</b><span id="drPlace" class="dim"></span><button id="drWalk" class="ghost" title="Wysiądź i idź pieszo">Wysiądź</button><button id="drExit" class="ghost">Wróć do orbity (Esc)</button></div>
+  <div class="wh-row"><span>Prędkość maksymalna</span><select id="drSpeed" title="Prawdziwe łaziki jeżdżą do 4 cm/s"></select></div>
+  <div class="wh-row"><span id="drInfo"></span></div>
+  <span class="dim wh-help">W/S jazda · A/D skręt · X hamulec · przeciągnij myszą, żeby obrócić kamerę · kółko: odległość kamery</span>
 </div>
 <div id="calPop" class="panel">
   <div class="cal-head">

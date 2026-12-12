@@ -58,7 +58,7 @@ export function patchPlanetMaterial(mat, opts = {}) {
     uHeat: { value: new THREE.Color(0, 0, 0) }, uTime: { value: 0 },
     uHeatP: { value: new THREE.Vector3() }, uHeatD: { value: new THREE.Vector4(0, 1, 0, -2) },
     uR: { value: 1 }, uTexelKm: { value: 10 }, uSeed: { value: 0 }, uCrater: { value: 0.8 },
-    uHeightTex: { value: opts.height || null }, uHeight: { value: new THREE.Vector3(0, 1, 0) },
+    uHeightTex: { value: opts.height || null }, uHeight: { value: new THREE.Vector3(0, 1, 0) }, uHeightLE: { value: 0 },
   };
   mat.userData.u = u;
   mat.onBeforeCompile = (sh) => {
@@ -67,9 +67,9 @@ export function patchPlanetMaterial(mat, opts = {}) {
       '#include <project_vertex>\n vWPos = (modelMatrix * vec4(transformed, 1.0)).xyz; vLPos = position;');
     if (opts.height) {
       // real elevation map, 16-bit packed in R (high byte) + G (low byte); manual bilinear so bytes never blend
-      vs = `uniform sampler2D uHeightTex; uniform vec3 uHeight; // lo km, hi km, scale (unit sphere per km)
+      vs = `uniform sampler2D uHeightTex; uniform vec3 uHeight; uniform float uHeightLE; // lo km, hi km, scale (unit sphere per km); byte order
       float hAt(ivec2 p, ivec2 sz) { p.x = (p.x % sz.x + sz.x) % sz.x; p.y = clamp(p.y, 0, sz.y - 1);
-        vec2 c = texelFetch(uHeightTex, p, 0).rg; return (c.r * 255.0 * 256.0 + c.g * 255.0) / 65535.0; }
+        vec2 c = texelFetch(uHeightTex, p, 0).rg; if (uHeightLE > 0.5) c = c.gr; return (c.r * 255.0 * 256.0 + c.g * 255.0) / 65535.0; }
       float heightKm(vec2 uvv) {
         ivec2 sz = textureSize(uHeightTex, 0);
         vec2 f = uvv * vec2(sz) - 0.5; ivec2 i = ivec2(floor(f)); vec2 t = fract(f);

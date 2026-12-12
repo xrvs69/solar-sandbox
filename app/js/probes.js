@@ -1009,6 +1009,7 @@ function hubbleScope(root) { // 13.2 m long, 4.2 m diameter; aperture away from 
 // ---------------------------------------------------------------- Mars rovers and landers (metres; +x forward, +y up, +z right; y = 0 is the ground)
 function wheel(r, w, side, spokes = 6, curved = true) { // axis along z; spokes on the outer face (side = +1 right, -1 left)
   const g = new THREE.Group();
+  g.userData.dyn = true; g.userData.wheel = r; // baked on its own so a driven rover can spin it about its axle
   const skin = new THREE.CylinderGeometry(r, r, w, 64, 1, true); skin.rotateX(Math.PI / 2);
   g.add(new THREE.Mesh(skin, mat('tread')));
   const inner = new THREE.CylinderGeometry(r * 0.965, r * 0.965, w * 0.98, 48, 1, true); inner.rotateX(Math.PI / 2);
