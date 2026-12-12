@@ -20,6 +20,12 @@ rem    - koncowki linii CRLF, sprawdzane przez tools/lint-bat.py
 rem ======================================================================
 
 set "NPARTS=8"
+rem Node.js pobierany automatycznie, gdy go brak - wersja LTS i jej SHA256
+rem ze strony https://nodejs.org/dist/v24.24.0/SHASUMS256.txt
+set "NODEVER=v24.24.0"
+set "NODESHA=97cde0e6f2bfc44422cdb37ea507ca06f257b8bd70852ee532d44684e46561fc"
+set "NODEHOME=%LOCALAPPDATA%\SolarSandbox\node"
+set "GOTNODE="
 set /a LASTN=NPARTS-1
 set "LASTIDX=0%LASTN%"
 set "LASTIDX=%LASTIDX:~-2%"
@@ -161,26 +167,29 @@ echo   Zbuduje ja teraz na tym komputerze. Potrzebny jest do tego Node.js.
 echo.
 rem --- Node.js przenosny - wypakowany zip ze strony nodejs.org, bez instalacji ---
 set "NODEDIR="
+if exist "%NODEHOME%\node-%NODEVER%-win-x64\node.exe" set "NODEDIR=%NODEHOME%\node-%NODEVER%-win-x64"
+if defined NODEDIR goto havenodedir
 for %%P in ("%~dp0." "%BUILDDIR%") do if exist "%%~P\node.exe" if exist "%%~P\npm.cmd" set "NODEDIR=%%~fP"
 for /d %%D in ("%~dp0node*" "%~dp0..\node*" "%BUILDDIR%\node*" "%USERPROFILE%\Desktop\node*" "%USERPROFILE%\OneDrive\Desktop\node*" "%USERPROFILE%\OneDrive\Pulpit\node*" "%USERPROFILE%\Downloads\node*") do if exist "%%~D\node.exe" if exist "%%~D\npm.cmd" set "NODEDIR=%%~fD"
 if defined NODEDIR goto havenodedir
 for /d %%D in ("%~dp0node*" "%~dp0..\node*" "%BUILDDIR%\node*" "%USERPROFILE%\Desktop\node*" "%USERPROFILE%\OneDrive\Desktop\node*" "%USERPROFILE%\OneDrive\Pulpit\node*" "%USERPROFILE%\Downloads\node*") do for /d %%E in ("%%~D\node*") do if exist "%%~E\node.exe" if exist "%%~E\npm.cmd" set "NODEDIR=%%~fE"
 if not defined NODEDIR goto nodepath
 :havenodedir
+if not exist "%NODEDIR%\npm.cmd" goto nodepath
 echo       Uzywam Node.js z folderu:
 echo       "%NODEDIR%"
 set "PATH=%NODEDIR%;%PATH%"
 :nodepath
 where node >nul 2>&1
-if errorlevel 1 goto nonode
+if errorlevel 1 goto getnode
 where npm >nul 2>&1
-if errorlevel 1 goto nonode
+if errorlevel 1 goto getnode
 set "NODEV="
 for /f "tokens=1 delims=." %%V in ('node -v 2^>nul') do set "NODEV=%%V"
 if not defined NODEV set "NODEV=v0"
 set "NODEV=%NODEV:v=%"
 echo       Znaleziono Node.js w wersji %NODEV%.
-if %NODEV% LSS 18 goto oldnode
+if %NODEV% LSS 22 goto getnode
 if not exist "%BUILDDIR%\node.exe" goto buildgo
 echo       Node.js lezy w folderze zrodel - buduje w kopii, zeby npm go nie skasowal.
 call :newwork
@@ -212,6 +221,51 @@ if not exist "%BUILDDIR%\dist\Solar Sandbox-win32-x64\Solar Sandbox.exe" goto bu
 cd /d "%~dp0"
 set "APPDIR=%BUILDDIR%\dist\Solar Sandbox-win32-x64"
 goto install
+
+rem ======================================================================
+rem  Brak Node.js albo za stary: pobieramy przenosny Node.js do
+rem  %LOCALAPPDATA%\SolarSandbox\node - bez instalacji i bez administratora
+:getnode
+if defined GOTNODE goto nonode
+set "GOTNODE=1"
+echo.
+echo   Brak Node.js w wersji 22 lub nowszej - pobieram Node.js %NODEVER%.
+echo       Okolo 35 MB, bez instalowania i bez uprawnien administratora.
+echo       Trafi do "%NODEHOME%"
+set "NODEZIP=%NODEHOME%\node-%NODEVER%-win-x64.zip"
+set "NODEURL=https://nodejs.org/dist/%NODEVER%/node-%NODEVER%-win-x64.zip"
+if not exist "%NODEHOME%" mkdir "%NODEHOME%" >nul 2>&1
+if not exist "%NODEHOME%" goto nodedlfail
+if exist "%NODEZIP%" del /f /q "%NODEZIP%" >nul 2>&1
+curl.exe -fL --retry 3 --progress-bar -o "%NODEZIP%" "%NODEURL%"
+if exist "%NODEZIP%" goto nodecheck
+echo       curl nie dal rady, probuje przez PowerShell...
+powershell -NoProfile -ExecutionPolicy Bypass -Command "$ProgressPreference = 'SilentlyContinue'; [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12; Invoke-WebRequest -UseBasicParsing -Uri $env:NODEURL -OutFile $env:NODEZIP"
+if not exist "%NODEZIP%" goto nodedlfail
+:nodecheck
+set "GOTSHA="
+for /f "usebackq delims=" %%H in (`powershell -NoProfile -ExecutionPolicy Bypass -Command "(Get-FileHash -Algorithm SHA256 -LiteralPath $env:NODEZIP).Hash.ToLower()"`) do set "GOTSHA=%%H"
+if /i not "%GOTSHA%"=="%NODESHA%" goto nodebad
+echo       Pobrano, suma kontrolna SHA256 sie zgadza. Rozpakowuje...
+if exist "%NODEHOME%\node-%NODEVER%-win-x64" rmdir /s /q "%NODEHOME%\node-%NODEVER%-win-x64" >nul 2>&1
+tar -xf "%NODEZIP%" -C "%NODEHOME%" >nul 2>&1
+if not exist "%NODEHOME%\node-%NODEVER%-win-x64\npm.cmd" powershell -NoProfile -ExecutionPolicy Bypass -Command "Expand-Archive -Force -LiteralPath $env:NODEZIP -DestinationPath $env:NODEHOME"
+if not exist "%NODEHOME%\node-%NODEVER%-win-x64\npm.cmd" goto nodedlfail
+del /f /q "%NODEZIP%" >nul 2>&1
+set "NODEDIR=%NODEHOME%\node-%NODEVER%-win-x64"
+goto havenodedir
+
+:nodebad
+del /f /q "%NODEZIP%" >nul 2>&1
+echo   BLAD: pobrany plik Node.js jest uszkodzony albo niepelny -
+echo   suma SHA256 sie nie zgadza. Uruchom .bat jeszcze raz.
+goto fail
+
+:nodedlfail
+echo   BLAD: nie udalo sie pobrac Node.js automatycznie.
+echo   Sprawdz polaczenie z internetem. Siec szkolna lub firmowa moze blokowac nodejs.org.
+echo.
+goto nonode
 
 rem ======================================================================
 :install
@@ -312,11 +366,6 @@ echo   SolarSandbox-Setup-*.exe albo SolarSandbox-win64.zip - wtedy Node.js nie 
 start "" "https://nodejs.org/"
 goto fail
 
-:oldnode
-echo   BLAD: masz za stary Node.js - wersja %NODEV%, potrzebna 18 lub nowsza.
-echo   Zainstaluj aktualna wersje LTS ze strony nodejs.org i uruchom .bat ponownie.
-start "" "https://nodejs.org/"
-goto fail
 
 :npmfail
 cd /d "%~dp0"
