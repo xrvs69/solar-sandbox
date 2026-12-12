@@ -1,88 +1,347 @@
 @echo off
-setlocal EnableExtensions
+setlocal EnableExtensions DisableDelayedExpansion
 title Solar Sandbox - instalacja
-rem Zapasowy instalator: polecany jest SolarSandbox-Setup-*.exe (jeden plik).
-rem Ten skrypt dziala z calym SolarSandbox-win64.zip (takze "SolarSandbox-win64 (1).zip")
-rem albo z czesciami SolarSandbox-win64.zip.part00..partNN w tym samym folderze.
-rem Okno NIGDY nie zamyka sie samo bez komunikatu.
-cd /d "%~dp0"
-set "SRC=%~dp0"
+rem ======================================================================
+rem  Solar Sandbox - instalator .bat, wersja uniwersalna
+rem
+rem  Polozcie ten plik w jednym folderze z JEDNYM z ponizszych:
+rem    - wypakowane zrodla: package.json, main.js, app\ - budowanie na miejscu
+rem    - wypakowana gotowa aplikacja: Solar Sandbox.exe lub Solar Sandbox-win32-x64\
+rem    - SolarSandbox-win64.zip          gotowa aplikacja, takze "... (1).zip"
+rem    - SolarSandbox-win64.zip.part00 .. partNN   ta sama aplikacja w czesciach
+rem    - solar-sandbox-src.zip           zrodla; wtedy skrypt buduje aplikacje,
+rem                                      potrzebny jest Node.js
+rem  Skrypt sam rozpoznaje, czy zip zawiera gotowa aplikacje, czy zrodla.
+rem
+rem  ZASADY dla tego pliku, bo cmd.exe jest bardzo wrazliwy na skladnie:
+rem    - zadnych blokow w nawiasach  if ... ( ... )  - tylko  if ... goto
+rem    - zadnych nawiasow ani znakow specjalnych w tekstach po echo
+rem    - koncowki linii CRLF, sprawdzane przez tools/lint-bat.py
+rem ======================================================================
+
+set "NPARTS=8"
+set /a LASTN=NPARTS-1
+set "LASTIDX=0%LASTN%"
+set "LASTIDX=%LASTIDX:~-2%"
+set "PART=SolarSandbox-win64.zip.part"
 set "DEST=%LOCALAPPDATA%\Programs\Solar Sandbox"
 set "WORK=%TEMP%\SolarSandboxSetup"
 set "ZIP="
+set "APPDIR="
+set "BUILDDIR="
+
+cd /d "%~dp0"
 echo.
 echo   Solar Sandbox - instalacja
-echo   -----------------------------------------
-echo   Folder instalatora: %SRC%
+echo   ---------------------------------------------
+echo   Folder z plikami: "%CD%"
 echo.
 
-if exist "%SRC%SolarSandbox-win64.zip" set "ZIP=%SRC%SolarSandbox-win64.zip"
-if not defined ZIP for %%F in ("%SRC%SolarSandbox-win64*.zip") do set "ZIP=%%~fF"
-if not defined ZIP if exist "%SRC%SolarSandbox-win64.zip.part00" goto join
-if not defined ZIP goto nozip
-goto havezip
+rem --- Pliki z internetu maja znacznik Mark of the Web - zdejmujemy go ---
+powershell -NoProfile -ExecutionPolicy Bypass -Command "Get-ChildItem -LiteralPath (Get-Location) -File | Where-Object { $_.Name -like 'SolarSandbox-win64*' -or $_.Name -like 'solar-sandbox-src*' -or $_.Name -like '*.bat' } | Unblock-File -ErrorAction SilentlyContinue" >nul 2>&1
 
+rem --- Juz wypakowane obok tego pliku: gotowa aplikacja albo zrodla ---
+if /i "%CD%"=="%DEST%" goto indest
+if exist "Solar Sandbox.exe" goto localapp
+if exist "Solar Sandbox-win32-x64\Solar Sandbox.exe" goto localapp2
+if exist "package.json" if exist "main.js" if exist "app\index.html" goto buildhere
+
+rem --- Szukamy pakietu ---
+if exist "SolarSandbox-win64.zip" set "ZIP=SolarSandbox-win64.zip"
+if not defined ZIP if exist "solar-sandbox-src.zip" set "ZIP=solar-sandbox-src.zip"
+if not defined ZIP for %%F in ("SolarSandbox-win64*.zip") do set "ZIP=%%~nxF"
+if not defined ZIP for %%F in ("solar-sandbox-src*.zip") do set "ZIP=%%~nxF"
+if exist "%PART%00" goto join
+if defined ZIP goto havezip
+
+rem --- Ostatnia szansa: wypakowany folder obok tego pliku, np. SolarSandbox-win64\ ---
+set "SUBAPP="
+set "SUBSRC="
+for /d %%D in (*) do if exist "%%D\Solar Sandbox.exe" set "SUBAPP=%%~fD"
+for /d %%D in (*) do if exist "%%D\Solar Sandbox-win32-x64\Solar Sandbox.exe" set "SUBAPP=%%~fD\Solar Sandbox-win32-x64"
+for /d %%D in (*) do if exist "%%D\package.json" if exist "%%D\main.js" if exist "%%D\app\index.html" set "SUBSRC=%%~fD"
+if defined SUBAPP goto subapp
+if defined SUBSRC goto subsrc
+goto nozip
+
+rem ======================================================================
 :join
-echo   [1/5] Skladam pakiet z czesci
-if exist "%WORK%" rmdir /s /q "%WORK%"
-mkdir "%WORK%" || goto fail
-set "PARTS="
-for %%F in ("%SRC%SolarSandbox-win64.zip.part*") do call :addpart "%%~fF"
-copy /b %PARTS% "%WORK%\SolarSandbox-win64.zip" >nul || goto fail
+set /a N=0
+set "LIST="
+:partloop
+set "IDX=0%N%"
+set "IDX=%IDX:~-2%"
+if not exist "%PART%%IDX%" goto partsend
+if defined LIST set "LIST=%LIST%+"
+set "LIST=%LIST%%PART%%IDX%"
+set /a N+=1
+goto partloop
+
+:partsend
+if %N% GEQ %NPARTS% goto joinparts
+echo   Znalazlem tylko %N% z %NPARTS% czesci pakietu.
+echo   Brakuje pliku: %PART%%IDX%
+echo.
+if defined ZIP echo   Uzywam zamiast tego pliku "%ZIP%".
+if defined ZIP echo.
+if defined ZIP goto havezip
+echo   Pobierz WSZYSTKIE czesci, od %PART%00 do %PART%%LASTIDX%,
+echo   czyli razem %NPARTS% plikow, do tego samego folderu co ten .bat.
+goto fail
+
+:joinparts
+call :newwork
+if errorlevel 1 goto workfail
+echo   [1] Skladam pakiet z %N% czesci...
+copy /b %LIST% "%WORK%\SolarSandbox-win64.zip" >nul
+if errorlevel 1 goto joinfail
 set "ZIP=%WORK%\SolarSandbox-win64.zip"
 goto unpack
 
-:addpart
-if defined PARTS (set PARTS=%PARTS%+%1) else (set PARTS=%1)
-exit /b 0
-
 :havezip
-echo   [1/5] Pakiet: %ZIP%
-if exist "%WORK%" rmdir /s /q "%WORK%"
-mkdir "%WORK%" || goto fail
+for %%F in ("%ZIP%") do set "ZIP=%%~fF"
+for %%F in ("%ZIP%") do set "ZIPSIZE=%%~zF"
+echo   [1] Pakiet: "%ZIP%"
+if "%ZIPSIZE%"=="0" goto badzip
+call :newwork
+if errorlevel 1 goto workfail
 
+rem ======================================================================
 :unpack
-echo   [2/5] Zamykam uruchomiona aplikacje
-taskkill /im "Solar Sandbox.exe" /f >nul 2>&1
-ping -n 2 127.0.0.1 >nul
-echo   [3/5] Rozpakowuje (to potrwa okolo minuty, nie zamykaj okna)
-mkdir "%WORK%\app"
-tar -xf "%ZIP%" -C "%WORK%\app" 2>nul
-if not exist "%WORK%\app\Solar Sandbox-win32-x64\Solar Sandbox.exe" (
-  powershell -NoProfile -ExecutionPolicy Bypass -Command "Expand-Archive -Force -LiteralPath $env:ZIP -DestinationPath (Join-Path $env:WORK 'app')"
-)
-if not exist "%WORK%\app\Solar Sandbox-win32-x64\Solar Sandbox.exe" (
-  echo.
-  echo   BLAD: nie udalo sie rozpakowac pakietu.
-  echo   Plik zip moze byc niepelny (przerwane pobieranie) albo zablokowany przez antywirusa.
-  echo   Pobierz go jeszcze raz z GitHuba.
-  goto fail
-)
-echo   [4/5] Instaluje w %DEST%
-if exist "%DEST%" rmdir /s /q "%DEST%"
-if not exist "%LOCALAPPDATA%\Programs" mkdir "%LOCALAPPDATA%\Programs"
-move "%WORK%\app\Solar Sandbox-win32-x64" "%DEST%" >nul || goto fail
-rmdir /s /q "%WORK%" 2>nul
-echo   [5/5] Tworze skroty na pulpicie i w menu Start
-powershell -NoProfile -ExecutionPolicy Bypass -Command "$exe = Join-Path $env:DEST 'Solar Sandbox.exe'; $sh = New-Object -ComObject WScript.Shell; foreach ($dir in @([Environment]::GetFolderPath('Desktop'), [Environment]::GetFolderPath('Programs'))) { $l = $sh.CreateShortcut((Join-Path $dir 'Solar Sandbox.lnk')); $l.TargetPath = $exe; $l.WorkingDirectory = $env:DEST; $l.IconLocation = $exe + ',0'; $l.Description = 'Solar Sandbox - symulator Ukladu Slonecznego'; $l.Save() }"
-if errorlevel 1 echo   (Nie udalo sie utworzyc skrotow - program jest zainstalowany w %DEST%)
+echo   [2] Rozpakowuje - to potrwa okolo minuty, nie zamykaj okna...
+mkdir "%WORK%\app" >nul 2>&1
+tar -xf "%ZIP%" -C "%WORK%\app" >nul 2>&1
+if exist "%WORK%\app\Solar Sandbox-win32-x64\Solar Sandbox.exe" goto unpacked
+if exist "%WORK%\app\package.json" goto unpacked
+echo       tar nie dal rady, probuje przez PowerShell...
+powershell -NoProfile -ExecutionPolicy Bypass -Command "Expand-Archive -Force -LiteralPath $env:ZIP -DestinationPath (Join-Path $env:WORK 'app')"
+
+:unpacked
+if exist "%WORK%\app\Solar Sandbox-win32-x64\Solar Sandbox.exe" goto prebuilt
+if not exist "%WORK%\app\package.json" goto badzip
+set "BUILDDIR=%WORK%\app"
+goto build
+
+:prebuilt
+set "APPDIR=%WORK%\app\Solar Sandbox-win32-x64"
+goto install
+
+:localapp
+echo   [1] Gotowa aplikacja jest juz wypakowana w tym folderze.
+set "APPDIR=%CD%"
+goto install
+
+:localapp2
+echo   [1] Gotowa aplikacja jest juz wypakowana w tym folderze.
+set "APPDIR=%CD%\Solar Sandbox-win32-x64"
+goto install
+
+:subapp
+echo   [1] Gotowa aplikacja jest w folderze obok:
+echo   "%SUBAPP%"
+set "APPDIR=%SUBAPP%"
+goto install
+
+:subsrc
+echo   [1] Zrodla sa wypakowane w folderze obok - buduje tam:
+echo   "%SUBSRC%"
+set "BUILDDIR=%SUBSRC%"
+goto build
+
+:buildhere
+echo   [1] W tym folderze sa juz wypakowane zrodla - buduje na miejscu.
+set "BUILDDIR=%CD%"
+goto build
+
+rem ======================================================================
+:build
 echo.
-echo   GOTOWE. Aplikacja jest w: %DEST%
-echo   Uruchamiam Solar Sandbox...
+echo   To sa ZRODLA programu, a nie gotowa aplikacja.
+echo   Zbuduje ja teraz na tym komputerze. Potrzebny jest do tego Node.js.
+echo.
+rem --- Node.js przenosny - wypakowany zip ze strony nodejs.org, bez instalacji ---
+set "NODEDIR="
+for %%P in ("%~dp0." "%BUILDDIR%") do if exist "%%~P\node.exe" if exist "%%~P\npm.cmd" set "NODEDIR=%%~fP"
+for /d %%D in ("%~dp0node*" "%~dp0..\node*" "%BUILDDIR%\node*" "%USERPROFILE%\Desktop\node*" "%USERPROFILE%\OneDrive\Desktop\node*" "%USERPROFILE%\OneDrive\Pulpit\node*" "%USERPROFILE%\Downloads\node*") do if exist "%%~D\node.exe" if exist "%%~D\npm.cmd" set "NODEDIR=%%~fD"
+if defined NODEDIR goto havenodedir
+for /d %%D in ("%~dp0node*" "%~dp0..\node*" "%BUILDDIR%\node*" "%USERPROFILE%\Desktop\node*" "%USERPROFILE%\OneDrive\Desktop\node*" "%USERPROFILE%\OneDrive\Pulpit\node*" "%USERPROFILE%\Downloads\node*") do for /d %%E in ("%%~D\node*") do if exist "%%~E\node.exe" if exist "%%~E\npm.cmd" set "NODEDIR=%%~fE"
+if not defined NODEDIR goto nodepath
+:havenodedir
+echo       Uzywam Node.js z folderu:
+echo       "%NODEDIR%"
+set "PATH=%NODEDIR%;%PATH%"
+:nodepath
+where node >nul 2>&1
+if errorlevel 1 goto nonode
+where npm >nul 2>&1
+if errorlevel 1 goto nonode
+set "NODEV="
+for /f "tokens=1 delims=." %%V in ('node -v 2^>nul') do set "NODEV=%%V"
+if not defined NODEV set "NODEV=v0"
+set "NODEV=%NODEV:v=%"
+echo       Znaleziono Node.js w wersji %NODEV%.
+if %NODEV% LSS 18 goto oldnode
+if not exist "%BUILDDIR%\node.exe" goto buildgo
+echo       Node.js lezy w folderze zrodel - buduje w kopii, zeby npm go nie skasowal.
+call :newwork
+if errorlevel 1 goto workfail
+robocopy "%BUILDDIR%" "%WORK%\src" package.json package-lock.json main.js preload.js /NFL /NDL /NJH /NJS /NP >nul
+if errorlevel 8 goto workfail
+robocopy "%BUILDDIR%\app" "%WORK%\src\app" /E /NFL /NDL /NJH /NJS /NP >nul
+if errorlevel 8 goto workfail
+robocopy "%BUILDDIR%\build" "%WORK%\src\build" /E /NFL /NDL /NJH /NJS /NP >nul
+if errorlevel 8 goto workfail
+set "BUILDDIR=%WORK%\src"
+:buildgo
+cd /d "%BUILDDIR%"
+echo   [3] Instaluje zaleznosci przez npm - kilka minut, pobiera okolo 150 MB...
+call npm install --no-audit --no-fund
+if errorlevel 1 goto npmfail
+echo   [4] Buduje aplikacje - kilka minut...
+if exist "%BUILDDIR%\dist" rmdir /s /q "%BUILDDIR%\dist" >nul 2>&1
+call npm run pack:win
+if exist "%BUILDDIR%\dist\Solar Sandbox-win32-x64\Solar Sandbox.exe" goto built
+rem electron-packager 18 konczy sie po cichu bez efektu na Node.js 25 i nowszych
+rem - jego extract-zip/yauzl 2 nie dziala; wersja 20 dziala, wymaga Node 22.12+
+echo.
+echo       Ta wersja Node.js nie wspolpracuje ze starym electron-packager.
+echo       Probuje nowszego electron-packager 20 - pobierze sie automatycznie...
+call npx --yes @electron/packager@20.3.1 . "Solar Sandbox" --platform=win32 --arch=x64 --out=dist --overwrite --no-asar --icon=build/icon.ico "--ignore=^/dist" "--ignore=^/tools" "--ignore=^/build" "--ignore=^/node_modules" "--ignore=\.zip$" "--ignore=\.bat$"
+if not exist "%BUILDDIR%\dist\Solar Sandbox-win32-x64\Solar Sandbox.exe" goto buildfail
+:built
+cd /d "%~dp0"
+set "APPDIR=%BUILDDIR%\dist\Solar Sandbox-win32-x64"
+goto install
+
+rem ======================================================================
+:install
+echo   [5] Zamykam Solar Sandbox, jesli jest uruchomiony...
+taskkill /im "Solar Sandbox.exe" /f >nul 2>&1
+ping -n 3 127.0.0.1 >nul
+echo   [6] Instaluje w "%DEST%"
+if exist "%DEST%" rmdir /s /q "%DEST%" >nul 2>&1
+if exist "%DEST%\Solar Sandbox.exe" goto destbusy
+if not exist "%LOCALAPPDATA%\Programs" mkdir "%LOCALAPPDATA%\Programs"
+robocopy "%APPDIR%" "%DEST%" /E /NFL /NDL /NJH /NJS /NP >nul
+if errorlevel 8 goto destfail
+if not exist "%DEST%\Solar Sandbox.exe" goto destfail
+powershell -NoProfile -ExecutionPolicy Bypass -Command "Get-ChildItem -LiteralPath $env:DEST -Recurse -File | Unblock-File -ErrorAction SilentlyContinue" >nul 2>&1
+echo   [7] Tworze skroty na pulpicie i w menu Start...
+powershell -NoProfile -ExecutionPolicy Bypass -Command "$exe = Join-Path $env:DEST 'Solar Sandbox.exe'; $sh = New-Object -ComObject WScript.Shell; foreach ($dir in @([Environment]::GetFolderPath('Desktop'), [Environment]::GetFolderPath('Programs'))) { $l = $sh.CreateShortcut((Join-Path $dir 'Solar Sandbox.lnk')); $l.TargetPath = $exe; $l.WorkingDirectory = $env:DEST; $l.IconLocation = $exe + ',0'; $l.Description = 'Solar Sandbox - symulator Ukladu Slonecznego'; $l.Save() }"
+if errorlevel 1 echo       Nie udalo sie utworzyc skrotow - program i tak jest zainstalowany.
+cd /d "%~dp0"
+rmdir /s /q "%WORK%" >nul 2>&1
+echo.
+echo   GOTOWE. Solar Sandbox jest zainstalowany w:
+echo   "%DEST%"
+echo   Uruchamiam program...
 start "" "%DEST%\Solar Sandbox.exe"
 echo.
 echo   Mozesz zamknac to okno.
+echo.
 pause
 exit /b 0
 
+rem ======================================================================
+rem  Podprogram: czysty folder roboczy w TEMP
+:newwork
+if exist "%WORK%" rmdir /s /q "%WORK%" >nul 2>&1
+if exist "%WORK%" exit /b 1
+mkdir "%WORK%" >nul 2>&1
+if not exist "%WORK%" exit /b 1
+exit /b 0
+
+rem ======================================================================
+rem  Komunikaty bledow - kazdy konczy sie na :fail, czyli na pause
 :nozip
-echo   BLAD: w tym folderze nie ma pliku SolarSandbox-win64.zip.
+echo   BLAD: w tym folderze nie ma pakietu z programem.
 echo.
-echo   Pobierz z GitHuba ZIP i ten plik .bat do TEGO SAMEGO folderu
-echo   (np. oba na pulpit) i uruchom .bat jeszcze raz.
-echo   Nie otwieraj .bat z wnetrza archiwum zip.
+echo   Obok tego pliku .bat musi lezec jeden z plikow:
+echo     - SolarSandbox-win64.zip
+echo     - SolarSandbox-win64.zip.part00, part01 i kolejne
+echo     - solar-sandbox-src.zip
+echo     - albo wypakowany folder z plikami package.json, main.js i app
 echo.
-echo   Prosciej: pobierz SolarSandbox-Setup.exe i uruchom go dwuklikiem.
+echo   Pobierz go do TEGO SAMEGO folderu, na przyklad oba na pulpit,
+echo   i uruchom ten .bat jeszcze raz. Nie uruchamiaj .bat z wnetrza zipa -
+echo   najpierw wypakuj wszystko do zwyklego folderu.
+goto fail
+
+:badzip
+echo.
+echo   BLAD: nie udalo sie rozpakowac pliku
+echo   "%ZIP%"
+echo.
+echo   Najczesciej to przerwane pobieranie albo blokada antywirusa.
+echo   Usun ten plik, pobierz go jeszcze raz i uruchom .bat ponownie.
+goto fail
+
+:indest
+echo   BLAD: ten .bat jest uruchomiony z folderu instalacji
+echo   "%DEST%"
+echo   Przenies go razem z pakietem do innego folderu, na przyklad na pulpit.
+goto fail
+
+:workfail
+echo   BLAD: nie moge przygotowac folderu tymczasowego:
+echo   "%WORK%"
+echo   Zamknij inne okna instalatora i sprobuj jeszcze raz.
+goto fail
+
+:joinfail
+echo   BLAD: nie udalo sie zlozyc czesci w jeden plik.
+echo   Sprawdz, czy na dysku C: jest co najmniej 1 GB wolnego miejsca.
+goto fail
+
+:nonode
+echo   BLAD: nie znaleziono Node.js, a jest potrzebny do zbudowania programu.
+echo.
+echo   Co zrobic:
+echo     1. Zainstaluj Node.js w wersji LTS - zaraz otworze strone nodejs.org.
+echo     2. ZAMKNIJ to okno, bo nowe okno dopiero zobaczy Node.js.
+echo     3. Uruchom ten .bat jeszcze raz.
+echo.
+echo   Bez uprawnien administratora: pobierz z nodejs.org wersje
+echo   Standalone Binary .zip dla Windows x64, kliknij na nim prawym
+echo   przyciskiem i wybierz Wyodrebnij wszystkie. Folder node-v...-win-x64
+echo   zostaw na Pulpicie, w Pobranych albo obok tego .bat - skrypt sam go znajdzie.
+echo   Nie kopiuj plikow Node.js do folderu ze zrodlami programu.
+echo.
+echo   Prosciej: zamiast zrodel pobierz gotowa aplikacje,
+echo   SolarSandbox-Setup-*.exe albo SolarSandbox-win64.zip - wtedy Node.js nie jest potrzebny.
+start "" "https://nodejs.org/"
+goto fail
+
+:oldnode
+echo   BLAD: masz za stary Node.js - wersja %NODEV%, potrzebna 18 lub nowsza.
+echo   Zainstaluj aktualna wersje LTS ze strony nodejs.org i uruchom .bat ponownie.
+start "" "https://nodejs.org/"
+goto fail
+
+:npmfail
+cd /d "%~dp0"
+echo.
+echo   BLAD: npm install nie powiodlo sie.
+echo   Sprawdz polaczenie z internetem i uruchom .bat jeszcze raz.
+goto fail
+
+:buildfail
+cd /d "%~dp0"
+echo.
+echo   BLAD: budowanie aplikacji nie powiodlo sie - szczegoly sa wyzej w oknie.
+goto fail
+
+:destbusy
+echo   BLAD: nie moge usunac starej wersji z
+echo   "%DEST%"
+echo   Zamknij Solar Sandbox i wszystkie okna Eksploratora otwarte w tym folderze,
+echo   potem uruchom .bat jeszcze raz.
+goto fail
+
+:destfail
+echo   BLAD: nie udalo sie skopiowac programu do
+echo   "%DEST%"
+echo   Sprawdz wolne miejsce na dysku i uruchom .bat jeszcze raz.
 goto fail
 
 :fail
