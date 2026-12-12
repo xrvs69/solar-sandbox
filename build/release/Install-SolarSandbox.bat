@@ -53,6 +53,15 @@ if not defined ZIP for %%F in ("SolarSandbox-win64*.zip") do set "ZIP=%%~nxF"
 if not defined ZIP for %%F in ("solar-sandbox-src*.zip") do set "ZIP=%%~nxF"
 if exist "%PART%00" goto join
 if defined ZIP goto havezip
+
+rem --- Ostatnia szansa: wypakowany folder obok tego pliku, np. SolarSandbox-win64\ ---
+set "SUBAPP="
+set "SUBSRC="
+for /d %%D in (*) do if exist "%%D\Solar Sandbox.exe" set "SUBAPP=%%~fD"
+for /d %%D in (*) do if exist "%%D\Solar Sandbox-win32-x64\Solar Sandbox.exe" set "SUBAPP=%%~fD\Solar Sandbox-win32-x64"
+for /d %%D in (*) do if exist "%%D\package.json" if exist "%%D\main.js" if exist "%%D\app\index.html" set "SUBSRC=%%~fD"
+if defined SUBAPP goto subapp
+if defined SUBSRC goto subsrc
 goto nozip
 
 rem ======================================================================
@@ -126,6 +135,18 @@ goto install
 echo   [1] Gotowa aplikacja jest juz wypakowana w tym folderze.
 set "APPDIR=%CD%\Solar Sandbox-win32-x64"
 goto install
+
+:subapp
+echo   [1] Gotowa aplikacja jest w folderze obok:
+echo   "%SUBAPP%"
+set "APPDIR=%SUBAPP%"
+goto install
+
+:subsrc
+echo   [1] Zrodla sa wypakowane w folderze obok - buduje tam:
+echo   "%SUBSRC%"
+set "BUILDDIR=%SUBSRC%"
+goto build
 
 :buildhere
 echo   [1] W tym folderze sa juz wypakowane zrodla - buduje na miejscu.
@@ -207,6 +228,7 @@ echo   Obok tego pliku .bat musi lezec jeden z plikow:
 echo     - SolarSandbox-win64.zip
 echo     - SolarSandbox-win64.zip.part00, part01 i kolejne
 echo     - solar-sandbox-src.zip
+echo     - albo wypakowany folder z plikami package.json, main.js i app
 echo.
 echo   Pobierz go do TEGO SAMEGO folderu, na przyklad oba na pulpit,
 echo   i uruchom ten .bat jeszcze raz. Nie uruchamiaj .bat z wnetrza zipa -
