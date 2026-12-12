@@ -60,35 +60,120 @@
       <div><div id="infoType" class="kicker"></div><input id="nameInput" class="name-input" spellcheck="false"></div>
       <button id="followBtn" class="icon-btn" title="Skup kamerę na obiekcie (F)"><i data-icon="target"></i></button>
     </div>
-    <button id="driveBtn" class="drive-btn" style="display:none" title="Jedź tym łazikiem po prawdziwym terenie Marsa">Steruj łazikiem</button>
-    <table id="infoRows"></table>
-    <h4>Właściwości <span class="dim h4note">suwaki działają na żywo</span></h4>
-    <div class="field"><label>Masa</label>
-      <div class="row"><input id="massInput" type="text"><span class="unit">kg</span></div>
-      <div class="live"><span>÷100</span><input id="massLive" type="range" min="-2" max="2" step="0.005" value="0"><span>×100</span><b id="massLiveVal"></b></div>
-      <div class="chips"><button data-mass="0.1">×0,1</button><button data-mass="0.5">×0,5</button><button data-mass="2">×2</button><button data-mass="10">×10</button><button data-mass="80">×80</button></div>
+    <div class="seg obj-seg" id="objSeg"><button data-sub="gen" class="active">Ogólne</button><button data-sub="orb">Orbita</button><button data-sub="rot">Obrót</button><button data-sub="phys">Budowa</button><button data-sub="look">Wygląd</button></div>
+
+    <div class="sub active" data-sub="gen">
+      <button id="driveBtn" class="drive-btn" style="display:none" title="Jedź tym łazikiem po prawdziwym terenie Marsa">Steruj łazikiem</button>
+      <h4>Masa, rozmiar i gęstość <span class="dim h4note">kłódka trzyma wartość</span></h4>
+      <div class="field" data-q="mass"><label>Masa</label>
+        <div class="row"><input id="massInput" type="text"><select id="massUnit" class="unit-sel"><option value="kg">kg</option><option value="me">M⊕</option><option value="mj">M♃</option><option value="ms">M☉</option></select><button class="icon-btn lock-btn" data-lock="mass" title="Zablokuj masę"></button></div>
+        <div class="live"><span>÷100</span><input id="massLive" type="range" min="-2" max="2" step="0.005" value="0"><span>×100</span><b id="massLiveVal"></b></div>
+        <div class="chips"><button data-mass="0.1">×0,1</button><button data-mass="0.5">×0,5</button><button data-mass="2">×2</button><button data-mass="10">×10</button><button data-mass="80">×80</button></div>
+      </div>
+      <div class="field" data-q="rad"><label>Promień <span id="diamNote" class="dim"></span></label>
+        <div class="row"><input id="radiusInput" type="text"><select id="radUnit" class="unit-sel"><option value="km">km</option><option value="re">R⊕</option><option value="rj">R♃</option><option value="rs">R☉</option></select><button class="icon-btn lock-btn" data-lock="rad" title="Zablokuj promień"></button></div>
+        <div class="live"><span>÷10</span><input id="radiusLive" type="range" min="-1" max="1" step="0.005" value="0"><span>×10</span><b id="radiusLiveVal"></b></div>
+        <div class="chips"><button data-rad="0.5">×0,5</button><button data-rad="2">×2</button></div>
+      </div>
+      <div class="field" data-q="rho"><label>Gęstość</label>
+        <div class="row"><input id="rhoInput" type="text"><span class="unit unit-box">g/cm³</span><button class="icon-btn lock-btn" data-lock="rho" title="Zablokuj gęstość"></button></div>
+        <div class="live"><span>÷10</span><input id="rhoLive" type="range" min="-1" max="1" step="0.005" value="0"><span>×10</span><b id="rhoLiveVal"></b></div>
+        <div class="chips wide" id="rhoChips"><button data-rho="0.7">Gaz 0,7</button><button data-rho="1.0">Lód 1,0</button><button data-rho="3.3">Skała 3,3</button><button data-rho="7.9">Żelazo 7,9</button></div>
+      </div>
+      <h4>Prędkość</h4>
+      <div class="field"><label>Prędkość całkowita <span id="velRef" class="dim"></span></label>
+        <div class="row"><input id="velInput" type="text"><span class="unit unit-box">km/s</span></div>
+        <div class="live"><span>÷4</span><input id="velLive" type="range" min="-0.602" max="0.602" step="0.002" value="0"><span>×4</span><b id="velLiveVal"></b></div>
+        <div class="chips wide"><button data-vel="stop">Zatrzymaj</button><button data-vel="rev">Odwróć</button><button data-vel="0.5">×0,5</button><button data-vel="1.5">×1,5</button><button data-vel="circ" title="Orbita kołowa w obecnej odległości">Kołowa</button></div>
+      </div>
+      <h4>Akcje</h4>
+      <div class="actions">
+        <button id="toStarBtn" class="act" title="Zapal syntezę jądrową: obiekt staje się gwiazdą"><i data-icon="star"></i><span>Gwiazda</span></button>
+        <button id="toBHBtn" class="act" title="Zapadnięcie do czarnej dziury o tej samej masie"><i data-icon="hole"></i><span>Czarna dziura</span></button>
+        <button id="burstBtn" class="act" title="Rozbij obiekt na odłamki, które rozlatują się szybciej niż prędkość ucieczki"><i data-icon="burst"></i><span>Rozbij</span></button>
+        <button id="pulseBtn" class="act" title="Wyślij z obiektu sferę światła i zobacz, jak daleko dociera w czasie symulacji"><i data-icon="pulse"></i><span>Błysk światła</span></button>
+        <button id="moonsBtn" class="act" title="Dodaj kilka księżyców na stabilnych orbitach kołowych"><i data-icon="moons"></i><span>Dodaj księżyce</span></button>
+        <button id="planetsBtn" class="act" title="Dodaj układ planet na orbitach kołowych wokół gwiazdy"><i data-icon="system"></i><span>Dodaj planety</span></button>
+        <button id="ringsBtn" class="act" title="Dodaj lub usuń pierścienie (szczegóły na stronie Budowa)"><i data-icon="rings"></i><span>Pierścienie</span></button>
+        <button id="dupBtn" class="act" title="Duplikuj obiekt (Ctrl+D)"><i data-icon="copy"></i><span>Duplikuj</span></button>
+        <button id="deleteBtn" class="act danger" title="Usuń obiekt (Del)"><i data-icon="trash"></i><span>Usuń</span></button>
+      </div>
+      <h4>Dane</h4>
+      <table id="infoRows"></table>
     </div>
-    <div class="field"><label>Promień</label>
-      <div class="row"><input id="radiusInput" type="text"><span class="unit">km</span></div>
-      <div class="live"><span>÷10</span><input id="radiusLive" type="range" min="-1" max="1" step="0.005" value="0"><span>×10</span><b id="radiusLiveVal"></b></div>
-      <div class="chips"><button data-rad="0.5">×0,5</button><button data-rad="2">×2</button></div>
+
+    <div class="sub" data-sub="orb">
+      <p class="hint" id="orbHint"></p>
+      <div class="field"><label>Krąży wokół</label>
+        <div class="row"><select id="orbParent"></select><button id="autoOrbitBtn" class="small-btn" title="Prędkość orbity kołowej wokół wybranego ciała, w obecnej odległości">Ustaw orbitę</button></div>
+      </div>
+      <div class="field"><label>Płaszczyzna odniesienia</label><div class="seg wide" id="orbRef"><button data-ref="ecl" class="active">Ekliptyka</button><button data-ref="eq">Równik ciała</button></div></div>
+      <div id="orbEls">
+        <div class="el-row" data-el="a"><label>Wielka półoś</label><input type="text" class="el-in"><select class="unit-sel el-unit"><option value="km">km</option><option value="au">AU</option><option value="r">R ciała</option></select>
+          <div class="live"><span>÷10</span><input type="range" class="el-live" min="-1" max="1" step="0.002" value="0"><span>×10</span><b></b></div></div>
+        <div class="el-row" data-el="P"><label>Okres obiegu</label><input type="text" class="el-in"><select class="unit-sel el-unit"><option value="d">dni</option><option value="h">godz.</option><option value="y">lata</option></select></div>
+        <div class="el-row" data-el="e"><label>Mimośród</label><input type="text" class="el-in"><span class="unit unit-box"></span>
+          <input type="range" class="el-sl" min="0" max="0.99" step="0.0005"></div>
+        <div class="el-row" data-el="i"><label>Nachylenie</label><input type="text" class="el-in"><span class="unit unit-box">°</span>
+          <input type="range" class="el-sl" min="0" max="180" step="0.05"></div>
+        <div class="el-row" data-el="node"><label>Węzeł wstępujący</label><input type="text" class="el-in"><span class="unit unit-box">°</span>
+          <input type="range" class="el-sl" min="0" max="360" step="0.1"></div>
+        <div class="el-row" data-el="peri"><label>Argument perycentrum</label><input type="text" class="el-in"><span class="unit unit-box">°</span>
+          <input type="range" class="el-sl" min="0" max="360" step="0.1"></div>
+        <div class="el-row" data-el="M"><label>Anomalia średnia</label><input type="text" class="el-in"><span class="unit unit-box">°</span>
+          <input type="range" class="el-sl" min="0" max="360" step="0.1"></div>
+      </div>
+      <table id="orbRows" class="mini-rows"></table>
+      <label class="switch"><span>Przesuwaj razem z księżycami</span><input id="orbCarry" type="checkbox" checked></label>
+      <div class="chips wide"><button data-vel="circ" title="Orbita kołowa w obecnej odległości">Kołowa</button><button data-vel="stop">Zatrzymaj</button><button data-vel="rev">Odwróć ruch</button></div>
     </div>
-    <div class="field"><label>Prędkość <span id="velRef" class="dim"></span></label>
-      <div class="row"><input id="velInput" type="text"><span class="unit">km/s</span></div>
-      <div class="live"><span>÷4</span><input id="velLive" type="range" min="-0.602" max="0.602" step="0.002" value="0"><span>×4</span><b id="velLiveVal"></b></div>
-      <div class="chips"><button data-vel="stop">Zatrzymaj</button><button data-vel="rev">Odwróć</button><button data-vel="0.5">×0,5</button><button data-vel="1.5">×1,5</button><button data-vel="circ">Orbita kołowa</button></div>
+
+    <div class="sub" data-sub="rot">
+      <p class="hint" id="rotHint"></p>
+      <div class="field"><label>Długość doby (obrót gwiazdowy)</label>
+        <div class="row"><input id="dayInput" type="text"><select id="dayUnit" class="unit-sel"><option value="h">godz.</option><option value="d">dni</option><option value="m">min</option></select></div>
+        <div class="live"><span>÷10</span><input id="dayLive" type="range" min="-1" max="1" step="0.002" value="0"><span>×10</span><b></b></div>
+        <div class="chips"><button data-day="0.5">Szybciej ×2</button><button data-day="2">Wolniej ×2</button><button data-day="stop">Bez obrotu</button></div>
+      </div>
+      <div class="field"><label>Nachylenie osi <span id="tiltRef" class="dim"></span></label>
+        <div class="row"><input id="tiltInput" type="text"><span class="unit unit-box">°</span></div>
+        <input id="tiltSl" type="range" min="0" max="180" step="0.1">
+        <div class="chips"><button data-tilt="0">0°</button><button data-tilt="23.44">23,4°</button><button data-tilt="90">90°</button><button data-tilt="180">180°</button></div>
+      </div>
+      <label class="switch"><span>Obrót synchroniczny (zawsze ta sama strona)</span><input id="rotLock" type="checkbox"></label>
+      <table id="rotRows" class="mini-rows"></table>
+      <button id="rotReset" class="small-btn">Przywróć prawdziwy obrót</button>
     </div>
-    <h4>Wygląd</h4>
-    <div class="field"><label>Kolor trajektorii i śladu</label><div id="styleSwatches"></div></div>
-    <label class="switch"><span>Pokaż orbitę</span><input id="stOrbit" type="checkbox" checked></label>
-    <label class="switch"><span>Pokaż ślad ruchu</span><input id="stTrail" type="checkbox" checked></label>
-    <label class="switch"><span>Pokaż etykietę</span><input id="stLabel" type="checkbox" checked></label>
-    <h4>Akcje</h4>
-    <div class="actions">
-      <button id="toStarBtn" class="act" title="Zapal syntezę jądrową: obiekt staje się gwiazdą"><i data-icon="star"></i><span>Gwiazda</span></button>
-      <button id="toBHBtn" class="act" title="Zapadnięcie do czarnej dziury o tej samej masie"><i data-icon="hole"></i><span>Czarna dziura</span></button>
-      <button id="dupBtn" class="act" title="Duplikuj obiekt (Ctrl+D)"><i data-icon="copy"></i><span>Duplikuj</span></button>
-      <button id="deleteBtn" class="act danger" title="Usuń obiekt (Del)"><i data-icon="trash"></i><span>Usuń</span></button>
+
+    <div class="sub" data-sub="phys">
+      <p class="hint" id="physHint"></p>
+      <div id="physBody">
+        <h4>Skład <span class="dim h4note" id="compNote"></span></h4>
+        <div class="comp-bar" id="compBar"></div>
+        <div id="compRows"></div>
+        <h4>Temperatura</h4>
+        <table id="tempRows" class="mini-rows"></table>
+        <div class="field"><label>Temperatura powierzchni</label>
+          <div class="row"><input id="tempInput" type="text"><span class="unit unit-box">K</span></div>
+          <div class="chips wide"><button data-temp="50" title="Zamroź do 50 K">50 K</button><button data-temp="1500" title="Stopiona skała">1500 K</button><button data-temp="3000" title="Ocean lawy">3000 K</button><button data-temp="reset" title="Bez dodatkowego ciepła: tylko gwiazdy i efekt cieplarniany">Naturalna</button></div>
+        </div>
+        <div class="el-row" data-pp="albedo"><label>Albedo (odbicie)</label><input type="text" class="el-in"><span class="unit unit-box"></span><input type="range" class="el-sl" min="0" max="1" step="0.005"></div>
+        <div class="el-row" data-pp="gh"><label>Efekt cieplarniany</label><input type="text" class="el-in"><span class="unit unit-box">K</span><input type="range" class="el-sl" min="0" max="1000" step="1"></div>
+        <h4>Atmosfera</h4>
+        <div class="seg wide" id="atmoSeg"></div>
+        <div class="el-row" data-pp="atmo"><label>Gęstość powietrza</label><input type="text" class="el-in"><span class="unit unit-box">bar</span><input type="range" class="el-sl" min="-2" max="2" step="0.01"></div>
+        <h4>Pierścienie</h4>
+        <label class="switch"><span>Pierścienie</span><input id="ringOn" type="checkbox"></label>
+        <div class="el-row" data-pp="ringIn"><label>Brzeg wewnętrzny</label><input type="text" class="el-in"><span class="unit unit-box">R</span><input type="range" class="el-sl" min="1.05" max="6" step="0.01"></div>
+        <div class="el-row" data-pp="ringOut"><label>Brzeg zewnętrzny</label><input type="text" class="el-in"><span class="unit unit-box">R</span><input type="range" class="el-sl" min="1.1" max="12" step="0.01"></div>
+      </div>
+    </div>
+
+    <div class="sub" data-sub="look">
+      <div class="field"><label>Kolor trajektorii i śladu</label><div id="styleSwatches"></div></div>
+      <label class="switch"><span>Pokaż orbitę</span><input id="stOrbit" type="checkbox" checked></label>
+      <label class="switch"><span>Pokaż ślad ruchu</span><input id="stTrail" type="checkbox" checked></label>
+      <label class="switch"><span>Pokaż etykietę</span><input id="stLabel" type="checkbox" checked></label>
     </div>
   </section>
 

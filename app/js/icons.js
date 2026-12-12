@@ -29,6 +29,11 @@ const P = {
   unlock: '<rect x="5" y="10.5" width="14" height="10" rx="2"/><path d="M8 10.5V7.5a4 4 0 0 1 7.6-1.7"/>',
   layout: '<rect x="3.5" y="4.5" width="17" height="15" rx="2"/><path d="M9 4.5v15M9 13.5h11.5"/>',
   restore: '<path d="M4 12a8 8 0 1 0 2.4-5.7"/><path d="M4 4.5v3.8h3.8"/><circle cx="12" cy="12" r="2.6"/>',
+  burst: '<path d="M12 9.2l2.8 2.8-2.8 2.8-2.8-2.8z"/><path d="M3.5 5.5l3.6.6-1.3 3.2zM20.5 5.5l-3.6.6 1.3 3.2zM4.5 19.5l1.6-3.4 2.4 2.2zM19.5 19.5l-1.6-3.4-2.4 2.2z"/><path d="M12 2.5v3M12 18.5v3" stroke-dasharray="1.2 1.6"/>',
+  pulse: '<circle cx="12" cy="12" r="2"/><path d="M7.2 7.2a6.8 6.8 0 0 0 0 9.6M16.8 7.2a6.8 6.8 0 0 1 0 9.6M4.4 4.4a10.7 10.7 0 0 0 0 15.2M19.6 4.4a10.7 10.7 0 0 1 0 15.2"/>',
+  moons: '<circle cx="10" cy="13" r="5.5"/><circle cx="19" cy="6" r="2"/><path d="M3 17.5c3 1.6 11 .4 16.5-4"/>',
+  system: '<circle cx="12" cy="12" r="2.4"/><circle cx="12" cy="12" r="5.6"/><circle cx="12" cy="12" r="9.2"/><circle cx="17.6" cy="12" r="1.3" fill="currentColor"/><circle cx="5.5" cy="5.5" r="1.3" fill="currentColor"/>',
+  rings: '<circle cx="12" cy="12" r="5"/><path d="M7.4 10.1C3.6 11.3 1.6 13 2.3 14.3c1 1.9 7.4 1.3 14.2-1.3S22.7 8 21.7 6.1c-.6-1.1-3.2-1.3-6.6-.6"/>',
   copy: '<rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V5.5A1.5 1.5 0 0 0 14.5 4h-9A1.5 1.5 0 0 0 4 5.5v9A1.5 1.5 0 0 0 5.5 16H8"/>',
 };
 export function icon(name, cls = '') {
