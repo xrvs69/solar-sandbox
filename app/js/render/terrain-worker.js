@@ -69,15 +69,16 @@ function build(msg) {
   for (let j = 0; j <= N; j++) for (let i = 0; i <= N; i++) {
     const v = j * W1 + i, k = (j + 1) * G + i + 1;
     put(v, k, 0); normalAt(v, i + 1, j + 1);
+    morph[v * 2] *= Math.min(1, Math.min(i, j, N - i, N - j) / 3); // no geomorph on the edges: they must meet the neighbours (also of other levels) exactly
     if (hs[k] < minH) minH = hs[k]; if (hs[k] > maxH) maxH = hs[k];
   }
   // skirts hang below the four edges
-  const drop = Math.max(0.0005, spacing / 1000 * N * 0.04 + (maxH - minH) * 0.05);
+  const drop = Math.max(0.0005, spacing / 1000 * N * 0.1 + (maxH - minH) * 0.25); // deep enough to close every crack against a coarser neighbour
   const edge = (e, q) => e === 0 ? [q, 0] : e === 1 ? [N, q] : e === 2 ? [N - q, N] : [0, N - q];
   let v = nv;
   for (let e = 0; e < 4; e++) for (let q = 0; q <= N; q++, v++) {
     const [i, j] = edge(e, q), k = (j + 1) * G + i + 1;
-    put(v, k, drop);
+    put(v, k, drop); morph[v * 2] = 0;
     info[v * 2] = -lam; // a skirt: the shader keeps its smooth normal (a wall seen through a crack must not look like a dark seam)
     const src = j * W1 + i; nrm[v * 3] = nrm[src * 3]; nrm[v * 3 + 1] = nrm[src * 3 + 1]; nrm[v * 3 + 2] = nrm[src * 3 + 2];
   }

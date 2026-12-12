@@ -3079,7 +3079,7 @@ const SURF_LIGHT = {
   moon: { direct: 1, sky: [0, 0, 0], haze: [0, 0, 0], hazeK: 0, ls: 0.6, night: 0 },
   mercury: { direct: 1, sky: [0, 0, 0], haze: [0, 0, 0], hazeK: 0, ls: 0.55, night: 0 },
   mars: { direct: 1, sky: [0.3, 0.2, 0.13], haze: [0.42, 0.28, 0.17], hazeK: 1 / 30, ls: 0.15, night: 0 },
-  venus: { direct: 0, sky: [0.75, 0.42, 0.14], haze: [0.36, 0.2, 0.07], hazeK: 1 / 3, ls: 0, night: 1 },
+  venus: { direct: 0, sky: [0.66, 0.5, 0.32], haze: [0.36, 0.24, 0.12], hazeK: 1 / 3, ls: 0, night: 1 }, // the map itself is already the orange Venera-calibrated colour
 };
 // terrain quality adapts to the GPU: drops a step when frames get slow, climbs back when there is headroom
 const TERRAIN_Q = [{ shadow: 0, px: 2.5, split: 1.6 }, { shadow: 10, px: 1.6, split: 1.9 }, { shadow: 16, px: 1, split: 2.2 }];
@@ -3131,7 +3131,9 @@ function updateTerrains(dt) {
     const sun = sim.bodies.find((x) => x.star);
     if (sun) toThree(sub(sim.pos(sun.index), sim.pos(b.index)), _srs).normalize().applyQuaternion(_srqi);
     const U = T.uniforms, L = SURF_LIGHT[id];
-    U.uSunB.value.copy(_srs); U.uDirect.value = L.direct; U.uSky.value.setRGB(...L.sky); U.uHaze.value.setRGB(...L.haze);
+    // Venus: under the clouds all light is diffuse; seen from above the clouds the map is lit like the globe (no jump in colour)
+    const up = id === 'venus' ? THREE.MathUtils.smoothstep(alt, 15, 70) : 0;
+    U.uSunB.value.copy(_srs); U.uDirect.value = L.direct + (1 - L.direct) * up; U.uSky.value.setRGB(...L.sky).multiplyScalar(1 - 0.85 * up); U.uHaze.value.setRGB(...L.haze);
     U.uHazeK.value = L.hazeK * Math.exp(-Math.max(0, alt) / (id === 'venus' ? 15 : 11)); U.uLS.value = L.ls; U.uNight.value = L.night; U.uSkyDir.value = id === 'venus' ? 0.85 : 0.45; // Venus: all light comes down through the clouds, so slopes facing up are much brighter
     const QL = TERRAIN_Q[terrQ.lvl];
     U.uShadowQ.value = SET.terrainShadows === false ? 0 : QL.shadow; U.uPxBias.value = QL.px; T.splitK = QL.split;

@@ -413,6 +413,10 @@ vec3 tDetailNormal(vec3 surfPos, vec3 n, float h) {
   return det == 0.0 || dot(g, g) <= 0.0 ? n : normalize(g);
 }`)
       .replace('#include <map_fragment>', `#include <map_fragment>
+  #if T_BODY == 3
+  { float tL = dot(diffuseColor.rgb, vec3(0.3, 0.55, 0.15)); // the radar-calibrated map is very saturated: on the ground the basalt is a muted grey-brown (Venera 13, 14)
+    diffuseColor.rgb = mix(vec3(tL) * vec3(1.12, 0.96, 0.8) * 1.05, diffuseColor.rgb, 0.42); }
+  #endif
   vec3 tUp = normalize(vAbs);
   vec3 tNg = normalize(vNB);
   float tSlope = 1.0 - clamp(dot(tNg, tUp), 0.0, 1.0);
