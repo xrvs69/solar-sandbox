@@ -159,6 +159,18 @@ echo.
 echo   To sa ZRODLA programu, a nie gotowa aplikacja.
 echo   Zbuduje ja teraz na tym komputerze. Potrzebny jest do tego Node.js.
 echo.
+rem --- Node.js przenosny - wypakowany zip ze strony nodejs.org, bez instalacji ---
+set "NODEDIR="
+for %%P in ("%~dp0." "%BUILDDIR%") do if exist "%%~P\node.exe" if exist "%%~P\npm.cmd" set "NODEDIR=%%~fP"
+for /d %%D in ("%~dp0node*" "%~dp0..\node*" "%BUILDDIR%\node*" "%USERPROFILE%\Desktop\node*" "%USERPROFILE%\OneDrive\Desktop\node*" "%USERPROFILE%\OneDrive\Pulpit\node*" "%USERPROFILE%\Downloads\node*") do if exist "%%~D\node.exe" if exist "%%~D\npm.cmd" set "NODEDIR=%%~fD"
+if defined NODEDIR goto havenodedir
+for /d %%D in ("%~dp0node*" "%~dp0..\node*" "%BUILDDIR%\node*" "%USERPROFILE%\Desktop\node*" "%USERPROFILE%\OneDrive\Desktop\node*" "%USERPROFILE%\OneDrive\Pulpit\node*" "%USERPROFILE%\Downloads\node*") do for /d %%E in ("%%~D\node*") do if exist "%%~E\node.exe" if exist "%%~E\npm.cmd" set "NODEDIR=%%~fE"
+if not defined NODEDIR goto nodepath
+:havenodedir
+echo       Uzywam Node.js z folderu:
+echo       "%NODEDIR%"
+set "PATH=%NODEDIR%;%PATH%"
+:nodepath
 where node >nul 2>&1
 if errorlevel 1 goto nonode
 where npm >nul 2>&1
@@ -169,6 +181,18 @@ if not defined NODEV set "NODEV=v0"
 set "NODEV=%NODEV:v=%"
 echo       Znaleziono Node.js w wersji %NODEV%.
 if %NODEV% LSS 18 goto oldnode
+if not exist "%BUILDDIR%\node.exe" goto buildgo
+echo       Node.js lezy w folderze zrodel - buduje w kopii, zeby npm go nie skasowal.
+call :newwork
+if errorlevel 1 goto workfail
+robocopy "%BUILDDIR%" "%WORK%\src" package.json package-lock.json main.js preload.js /NFL /NDL /NJH /NJS /NP >nul
+if errorlevel 8 goto workfail
+robocopy "%BUILDDIR%\app" "%WORK%\src\app" /E /NFL /NDL /NJH /NJS /NP >nul
+if errorlevel 8 goto workfail
+robocopy "%BUILDDIR%\build" "%WORK%\src\build" /E /NFL /NDL /NJH /NJS /NP >nul
+if errorlevel 8 goto workfail
+set "BUILDDIR=%WORK%\src"
+:buildgo
 cd /d "%BUILDDIR%"
 echo   [3] Instaluje zaleznosci przez npm - kilka minut, pobiera okolo 150 MB...
 call npm install --no-audit --no-fund
@@ -268,6 +292,12 @@ echo   Co zrobic:
 echo     1. Zainstaluj Node.js w wersji LTS - zaraz otworze strone nodejs.org.
 echo     2. ZAMKNIJ to okno, bo nowe okno dopiero zobaczy Node.js.
 echo     3. Uruchom ten .bat jeszcze raz.
+echo.
+echo   Bez uprawnien administratora: pobierz z nodejs.org wersje
+echo   Standalone Binary .zip dla Windows x64, kliknij na nim prawym
+echo   przyciskiem i wybierz Wyodrebnij wszystkie. Folder node-v...-win-x64
+echo   zostaw na Pulpicie, w Pobranych albo obok tego .bat - skrypt sam go znajdzie.
+echo   Nie kopiuj plikow Node.js do folderu ze zrodlami programu.
 echo.
 echo   Prosciej: zamiast zrodel pobierz gotowa aplikacje,
 echo   SolarSandbox-Setup-*.exe albo SolarSandbox-win64.zip - wtedy Node.js nie jest potrzebny.
