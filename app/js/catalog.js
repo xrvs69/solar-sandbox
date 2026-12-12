@@ -289,9 +289,15 @@ for (const [id, name, m, r, T, d, kind, note] of STARS) {
     sub: `${kind} · ${fmt(m)} M☉ · ${r < 0.01 ? Math.round(r * R_SUN) + ' km' : fmt(r) + ' R☉'} · ${T} K · ${d.toLocaleString('pl-PL')} lat św.` });
 }
 for (const p of PLANETS) CATALOG.push(planetPreset(p));
+// Eddington ratio L / L_Edd of each hole's accretion flow (how brightly it lights its surroundings; rough
+// literature values). Quasars run near the limit, most big holes today are almost dark (Sgr A*: ~3e-9).
+export const AGN = {
+  v404: 1e-6, cygx1: 0.02, sgra: 3e-9, m87: 1e-6, ton618: 0.065, phoenixa: 8e-4, s50014: 0.2, cena: 1.4e-3,
+  m104: 1e-6, j0313: 0.67, gnz11: 2, quasar3c273: 0.9, oj287: 0.1,
+};
 for (const [id, name, m, note] of HOLES) {
   const GM = m * M_SUN_GM;
-  CATALOG.push({ id: 'cat_' + id, key: id, cat: 'bh', name, GM, radius: 2 * GM / C2, color: '#ff9a40', blackHole: true, note,
+  CATALOG.push({ id: 'cat_' + id, key: id, cat: 'bh', name, GM, radius: 2 * GM / C2, color: '#ff9a40', blackHole: true, note, agn: AGN[id],
     sub: `czarna dziura · ${m >= 1e6 ? (m / 1e6).toLocaleString('pl-PL', { maximumFractionDigits: 1 }) + ' mln' : fmt(m)} M☉ · horyzont ${fmtR(2 * GM / C2)}` });
 }
 function fmtR(km) { return km >= AU * 0.1 ? fmt(km / AU) + ' AU' : km >= 1e6 ? fmt(km / 1e6) + ' mln km' : Math.round(km).toLocaleString('pl-PL') + ' km'; }
@@ -299,7 +305,7 @@ function fmtR(km) { return km >= AU * 0.1 ? fmt(km / AU) + ' AU' : km >= 1e6 ? f
 for (const [id, name, m, rkm, T, fx, kind, note, d] of EXOTIC) {
   const GM = m * M_SUN_GM, bh = T === 0;
   CATALOG.push({ id: 'cat_' + id, key: id, cat: 'exotic', name, GM, radius: bh ? 2 * GM / C2 : rkm, teff: bh ? undefined : T,
-    star: !bh, blackHole: bh, fx, color: bh ? '#9ad0ff' : tempColor(Math.min(T, 40000)), kind, note,
+    star: !bh, blackHole: bh, fx, agn: bh ? AGN[id] : undefined, color: bh ? '#9ad0ff' : tempColor(Math.min(T, 40000)), kind, note,
     sub: `${kind} · ${m >= 1e6 ? (m / 1e6).toLocaleString('pl-PL', { maximumFractionDigits: 0 }) + ' mln M☉' : fmt(m) + ' M☉'}${bh ? '' : ' · r = ' + fmtR(rkm)} · ${d >= 1e9 ? (d / 1e9).toLocaleString('pl-PL') + ' mld' : d.toLocaleString('pl-PL')} lat św.` });
 }
 for (const [id, name, m, r, kind, note] of EXOTIC_PLANETS) {
