@@ -19,7 +19,7 @@ export const BODIES = [
   { name: 'Wenus', id: 'venus', type: 'planet', GM: 324858.592, radius: 6051.8,
     pole: [272.76, 67.16], W0: 160.20, Wd: -1.4813688, texture: T + '8k_venus_magellan.jpg', color: '#e8c68a', albedo: 0.76,
     terrain: { height: T + 'surf/venus.dem', lo: -2.9000, hi: 62.6350, normal: T + 'surf/venus_normal.jpg' },
-    terrainSrc: { dem: T + 'surf/venus.dem', aux: T + 'surf/venus_aux.png', color: T + 'surf/venus_color.jpg' },
+    terrainSrc: { dem: T + 'surf/venus.dem', aux: T + 'surf/venus_aux.png', color: T + '8k_venus_magellan.jpg' },
     atmosphere: { height: 250, Hr: 15.9, Hm: 4, rayleigh: [9e-6, 7.5e-6, 3.6e-6], mie: 9e-6, g: 0.7, sun: 8 } },
   { name: 'Ziemia', id: 'earth', type: 'planet', GM: 398600.435, radius: 6371.0,
     pole: [0, 90], W0: 190.147, Wd: 360.9856235, texture: T + '4k_earth_bmng.jpg', hd: '8k_earth_daymap.jpg', color: '#4f86f7', albedo: 0.306, ocean: true,
