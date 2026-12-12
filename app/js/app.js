@@ -4728,7 +4728,7 @@ function swarmAttractors(host, pre) {
     const D = len(p1);
     const local = gm < 0.01 * GMH && !b.star && !b.blackHole && !swGlobal(b, host);
     const cap = (b.blackHole ? Math.max(sim.rad[i] * 2, b.capR || 0) : sim.rad[i]) / AU;
-    out.push({ p0: p0 || p1, p1, gm: gm / SW_GM, cap, hill: local ? D * Math.cbrt(gm / (3 * GMH)) : 0 });
+    out.push({ p0: p0 || p1, p1, gm: gm / SW_GM, cap, bh: !!b.blackHole, hill: local ? D * Math.cbrt(gm / (3 * GMH)) : 0 });
   }
   return out;
 }

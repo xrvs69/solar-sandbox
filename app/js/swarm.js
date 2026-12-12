@@ -34,7 +34,7 @@ uniform float uT0, uT1, uRebase, uGMH0, uGMH, uEpsOn, uEpsOff, uEta, uRKill;
 uniform vec3 uShift, uShiftV;
 uniform vec4 uA0[${MAXA}]; // xyz position at the start of the frame (AU, rel. host), w GM (AU^3/d^2)
 uniform vec4 uA1[${MAXA}]; // xyz position at the end of the frame, w capture radius (AU)
-uniform vec2 uAX[${MAXA}]; // x: 0 = global attractor (full force + indirect term), >0 = local body: its Hill radius (AU)
+uniform vec2 uAX[${MAXA}]; // x: 0 = global attractor (full force + indirect term), >0 = local body: its Hill radius (AU); y: 1 = black hole
 layout(location = 0) out vec4 oPos;
 layout(location = 1) out vec4 oVel;
 layout(location = 2) out vec4 oEl;
@@ -106,6 +106,31 @@ bool disturbed(vec3 p, bool on, inout bool hit) {
   return false;
 }
 
+// did the particle's path a->b during this substep pass through a capture zone? (fast infall must not tunnel through)
+bool swept(vec3 a, vec3 b, float f) {
+  vec3 s = b - a;
+  for (int k = 0; k < ${MAXA}; k++) {
+    if (k >= uNA) break;
+    vec3 D = mix(uA0[k].xyz, uA1[k].xyz, f);
+    float cap = uA1[k].w, h = clamp(dot(D - a, s) / max(dot(s, s), 1e-30), 0.0, 1.0);
+    vec3 d = a + s * h - D;
+    if (dot(d, d) < cap * cap) return true;
+  }
+  return false;
+}
+// glow of matter falling into a black hole: how deep it is in the hole's potential, as the escape speed there
+// (AU/day; 0.17 = 300 km/s, 1.7 = 3000 km/s), so it lights up near the hole, not merely when everything falls toward it
+float infallHeat(vec3 p) {
+  float heat = 0.0;
+  for (int k = 0; k < ${MAXA}; k++) {
+    if (k >= uNA) break;
+    if (uAX[k].y < 0.5) continue;
+    float u = sqrt(2.0 * uA0[k].w / max(length(uA1[k].xyz - p), 1e-12));
+    heat = max(heat, smoothstep(0.17, 1.7, u) * (1.0 + smoothstep(1.7, 17.0, u)));
+  }
+  return heat;
+}
+
 void main() {
   ivec2 c = ivec2(gl_FragCoord.xy);
   int idx = c.y * ${W} + c.x;
@@ -135,13 +160,15 @@ void main() {
     if (it >= uMaxSub || rem <= 0.0 || hit) break;
     float h = min(rem, max(uEta * sqrt(A.w), rem / float(uMaxSub - it)));
     v += A.xyz * (0.5 * h * sg);
+    vec3 xo = x;
     x += v * (h * sg);
     t += h; rem -= h;
+    if (swept(xo, x, abs(T) > 0.0 ? t / abs(T) : 1.0)) { hit = true; break; }
     A = accel(x, abs(T) > 0.0 ? t / abs(T) : 1.0, hit);
     v += A.xyz * (0.5 * h * sg);
   }
   if (hit || dot(x, x) > uRKill * uRKill || any(isnan(x))) { oPos = vec4(x, 2.0); return; }
-  oPos = vec4(x, 1.0); oVel = vec4(v, 0.0);
+  oPos = vec4(x, 1.0); oVel = vec4(v, infallHeat(x));
   // back to an analytic orbit once undisturbed and bound
   float r = length(x), v2 = dot(v, v), En = 0.5 * v2 - uGMH / r;
   if (En >= 0.0 || disturbed(x, false, hit)) return;
@@ -167,7 +194,7 @@ void main() {
 
 const drawVS = /* glsl */`
 attribute float idx; attribute vec3 color;
-uniform sampler2D tPos, tEl;
+uniform sampler2D tPos, tEl, tVel;
 uniform float uScale, uPx, uDim; varying vec3 vC; varying float vA;
 #include <common>
 #include <logdepthbuf_pars_vertex>
@@ -179,8 +206,10 @@ void main() {
   vec4 mv = modelViewMatrix * vec4(p.x, p.z, -p.y, 1.0);
   gl_Position = projectionMatrix * mv;
   float d = -mv.z / uScale; // distance in AU
-  gl_PointSize = clamp(texelFetch(tEl, c, 0).w * uPx * 4.0 / sqrt(max(d, 1.0)), 1.6 * uPx, 3.4 * uPx);
-  vC = color; vA = clamp(2.5 / sqrt(max(d, 1.0)), uDim, 1.0);
+  float heat = P.w > 0.5 ? texelFetch(tVel, c, 0).w : 0.0; // infall into a black hole: orange, then white-hot
+  gl_PointSize = clamp(texelFetch(tEl, c, 0).w * uPx * 4.0 / sqrt(max(d, 1.0)), 1.6 * uPx, 3.4 * uPx) * (1.0 + 0.5 * min(heat, 1.0));
+  vC = mix(color, heat < 1.0 ? vec3(2.2, 1.0, 0.35) : vec3(2.6, 2.2, 1.7), min(heat, 1.0));
+  vA = max(clamp(2.5 / sqrt(max(d, 1.0)), uDim, 1.0), min(heat, 1.0));
   #include <logdepthbuf_vertex>
 }`;
 const drawFS = /* glsl */`
@@ -244,7 +273,7 @@ export class Swarm {
     geo.setAttribute('idx', new THREE.BufferAttribute(idx, 1));
     geo.setAttribute('color', new THREE.BufferAttribute(col, 3));
     this.drawMat = new THREE.ShaderMaterial({
-      uniforms: { tPos: { value: null }, tEl: { value: null }, uScale: { value: AU }, uPx: { value: 1 }, uAlpha: { value: alpha }, uDim: { value: dim } },
+      uniforms: { tPos: { value: null }, tEl: { value: null }, tVel: { value: null }, uScale: { value: AU }, uPx: { value: 1 }, uAlpha: { value: alpha }, uDim: { value: dim } },
       vertexShader: drawVS, fragmentShader: drawFS, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
     });
     this.points = new THREE.Points(geo, this.drawMat);
@@ -256,7 +285,7 @@ export class Swarm {
   reset() { this.cur = -1; this.epoch = 0; this.disturbed = false; this.fresh = true; this._bind(); }
 
   get textures() { return this.cur < 0 ? this.init : this.rt[this.cur].textures; }
-  _bind() { const t = this.textures; this.drawMat.uniforms.tPos.value = t[0]; this.drawMat.uniforms.tEl.value = t[2]; }
+  _bind() { const t = this.textures; this.drawMat.uniforms.tPos.value = t[0]; this.drawMat.uniforms.tVel.value = t[1]; this.drawMat.uniforms.tEl.value = t[2]; }
 
   // Advance from day0 to day1 (days since J2000). gmHost in AU^3/day^2. attractors: [{ p0, p1 (AU, rel. host), gm, cap (AU), hill (AU, 0 = global) }]
   // opts.shift/shiftV: move every particle (AU, AU/day) and opts.force: integrate all (after the host changed)
@@ -272,7 +301,7 @@ export class Swarm {
       const a = attractors[k];
       u.uA0.value[k].set(a.p0[0], a.p0[1], a.p0[2], a.gm);
       u.uA1.value[k].set(a.p1[0], a.p1[1], a.p1[2], a.cap);
-      u.uAX.value[k].set(a.hill || 0, 0);
+      u.uAX.value[k].set(a.hill || 0, a.bh ? 1 : 0);
     }
     u.uForce.value = opts.force ? 1 : 0;
     u.uShift.value.fromArray(opts.shift || [0, 0, 0]); u.uShiftV.value.fromArray(opts.shiftV || [0, 0, 0]);
