@@ -135,8 +135,9 @@ function rayleigh(R, s) { return s * Math.sqrt(-2 * Math.log(1 - R() * 0.9999));
 function rngSeed(seed) { let s = seed | 0; return () => { s = (s + 0x6D2B79F5) | 0; let t = Math.imul(s ^ (s >>> 15), 1 | s); t ^= t + Math.imul(t ^ (t >>> 7), 61 | t); return ((t ^ (t >>> 14)) >>> 0) / 4294967296; }; }
 const JUP_L0 = 34.396, JUP_DL = 0.0830853; // mean longitude of Jupiter (deg, deg/day)
 
-export function buildBelt(kind, count) {
-  const R = rngSeed(kind === 'main' ? 11 : kind === 'trojan' ? 23 : 37);
+// orbital elements of a belt's particles: el (a AU, e, i rad, size), an (node, peri, mean anomaly at J2000, 0), col (rgb)
+export function beltData(kind, count) {
+  const R = rngSeed(kind === 'main' ? 11 : kind === 'trojan' ? 23 : kind === 'oort' ? 53 : 37);
   const el = new Float32Array(count * 4), an = new Float32Array(count * 4), col = new Float32Array(count * 3);
   for (let k = 0; k < count; k++) {
     let a, e, inc, node = R() * 360, peri = R() * 360, M = R() * 360, c = [0.62, 0.56, 0.5], size = 0.6 + R() * 0.9;
@@ -148,6 +149,12 @@ export function buildBelt(kind, count) {
       a = 5.2 + (R() - 0.5) * 0.3; e = rayleigh(R, 0.06); inc = rayleigh(R, 12);
       const L = JUP_L0 + (R() < 0.6 ? 60 : -60) + (R() - 0.5) * 50; // L4 leads by 60°, L5 trails
       M = L - node - peri; c = [0.55, 0.42, 0.34];
+    } else if (kind === 'oort') { // Oort cloud: flattened inner (Hills) cloud, isotropic outer cloud; thermal eccentricities
+      const inner = R() < 0.3;
+      a = inner ? 2000 * Math.pow(10, R()) : 20000 * Math.pow(5, R());
+      e = Math.min(Math.sqrt(R()), 0.9, 1 - 60 / a); // perihelia stay beyond the planets
+      inc = inner ? rayleigh(R, 25) : Math.acos(1 - 2 * R()) / DEG;
+      c = inner ? [0.58, 0.62, 0.7] : [0.5, 0.56, 0.68]; size = 0.5 + R() * 0.6;
     } else { // Kuiper belt + scattered disc
       const t = R();
       if (t < 0.25) { a = 39.4 + (R() - 0.5) * 0.4; e = 0.1 + R() * 0.2; inc = rayleigh(R, 10); c = [0.62, 0.55, 0.52]; } // plutinos (3:2 with Neptune)
@@ -158,13 +165,18 @@ export function buildBelt(kind, count) {
     an[k * 4] = node * DEG; an[k * 4 + 1] = peri * DEG; an[k * 4 + 2] = ((M % 360 + 360) % 360) * DEG; an[k * 4 + 3] = 0;
     col.set(c, k * 3);
   }
+  return { el, an, col };
+}
+
+export function buildBelt(kind, count) {
+  const { el, an, col } = beltData(kind, count);
   const geo = new THREE.BufferGeometry();
   geo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(count * 3), 3));
   geo.setAttribute('el', new THREE.BufferAttribute(el, 4));
   geo.setAttribute('an', new THREE.BufferAttribute(an, 4));
   geo.setAttribute('color', new THREE.BufferAttribute(col, 3));
   const mat = new THREE.ShaderMaterial({
-    uniforms: { uDays: { value: 0 }, uScale: { value: AU }, uPx: { value: 1 }, uAlpha: { value: kind === 'kuiper' ? 2.0 : 0.75 } },
+    uniforms: { uDays: { value: 0 }, uScale: { value: AU }, uPx: { value: 1 }, uAlpha: { value: kind === 'kuiper' ? 2.0 : kind === 'oort' ? 1.2 : 0.75 } },
     vertexShader: /* glsl */`
       attribute vec4 el; attribute vec4 an; attribute vec3 color;
       uniform float uDays, uScale, uPx; varying vec3 vC; varying float vA;
