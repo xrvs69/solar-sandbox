@@ -3,32 +3,50 @@
 import * as THREE from 'three';
 
 export const MAX_OCC = 6;
+export const LIGHT_SLOTS = 4; // = STAR_LIGHTS in app.js
+
+// Fraction of a light source's disc (direction sd, distance dS, angular radius aS) hidden from p by one
+// occluder. The occluder is an ellipsoid: o = (centre, mean radius), M maps world offsets from its centre
+// into the space where it is the unit sphere, so a tidally stretched moon or an elongated asteroid casts a
+// shadow of its real shape (for a sphere M = I / r). Angles come from atan(cross, dot), not acos(dot): near
+// 1.0 a 32-bit acos is quantised to ~3e-4 rad, coarser than the Sun's disc (4.6e-3 rad), which made the
+// edges of an eclipse shadow blocky.
+const OCC_GLSL = /* glsl */`
+float occCover(vec3 p, vec3 sd, float dS, float aS, vec4 o, mat3 M) {
+  vec3 toO = o.xyz - p; float t = dot(toO, sd);
+  if (t <= 0.0 || t > dS) return 0.0;
+  float dO = length(toO), perp = length(cross(toO, sd));
+  vec3 q = M * (-toO), dd = M * sd; // the light ray in the occluder's unit-sphere space
+  float qd = dot(q, dd);
+  float m = sqrt(max(dot(q, q) - qd * qd / max(dot(dd, dd), 1e-30), 0.0)); // closest approach in silhouette radii
+  float rEff = perp > o.w * 1e-3 && m > 1e-6 ? perp / m : o.w; // silhouette radius towards this ray
+  float aO = asin(clamp(rEff / dO, 0.0, 1.0));
+  float sep = atan(perp, t);
+  if (sep >= aS + aO) return 0.0;
+  float full = aO >= aS ? 1.0 : (aO * aO) / (aS * aS);
+  float lo = abs(aS - aO);
+  return sep <= lo ? full : full * (1.0 - smoothstep(lo, aS + aO, sep));
+}
+`;
 
 const SHADOW_GLSL = /* glsl */`
 uniform vec3 uSunPos; uniform float uSunR; uniform float uShadowsOn;
-uniform vec4 uOcc[${MAX_OCC}]; uniform int uOccN;
+uniform vec4 uOcc[${MAX_OCC}]; uniform mat3 uOccM[${MAX_OCC}]; uniform int uOccN;
+uniform vec4 uLight[${LIGHT_SLOTS}];
 uniform float uRingOn; uniform vec3 uRingN; uniform vec3 uRingC; uniform vec2 uRingR; uniform sampler2D uRingTex;
 varying vec3 vWPos;
-// fraction of the solar disk visible from p (soft penumbra from the apparent sizes of Sun and occluder)
-float sunVisibility(vec3 p) {
+${OCC_GLSL}
+// fraction of a light source (centre src, radius srcR) visible from p: soft penumbra from the apparent sizes
+// of source and occluder, plus the planet's own rings
+float shadowFrom(vec3 p, vec3 src, float srcR) {
   if (uShadowsOn < 0.5) return 1.0;
-  vec3 toS = uSunPos - p; float dS = length(toS); vec3 sd = toS / dS;
-  float aS = asin(clamp(uSunR / dS, 0.0, 1.0));
+  vec3 toS = src - p; float dS = length(toS); vec3 sd = toS / dS;
+  float aS = asin(clamp(srcR / dS, 0.0, 1.0));
   float vis = 1.0;
   for (int i = 0; i < ${MAX_OCC}; i++) {
     if (i >= uOccN) break;
-    vec3 toO = uOcc[i].xyz - p; float dO = length(toO);
-    if (dO < 1e-6 || dot(toO, sd) <= 0.0 || dO > dS) continue;
-    float aO = asin(clamp(uOcc[i].w / dO, 0.0, 1.0));
-    float sep = acos(clamp(dot(toO / dO, sd), -1.0, 1.0));
-    float cover;
-    if (sep >= aS + aO) cover = 0.0;
-    else {
-      float full = aO >= aS ? 1.0 : (aO * aO) / (aS * aS);
-      float lo = abs(aS - aO);
-      cover = sep <= lo ? full : full * (1.0 - smoothstep(lo, aS + aO, sep));
-    }
-    vis *= 1.0 - cover;
+    if (length(uOcc[i].xyz - src) < uOcc[i].w) continue; // the light is this body itself (a glowing, molten world)
+    vis *= 1.0 - occCover(p, sd, dS, aS, uOcc[i], uOccM[i]);
   }
   if (uRingOn > 0.5) {
     float den = dot(sd, uRingN);
@@ -45,13 +63,32 @@ float sunVisibility(vec3 p) {
   }
   return vis;
 }
+float sunVisibility(vec3 p) { return shadowFrom(p, uSunPos, uSunR); }
+// each of the scene's point lights (stars, a quasar, a molten planet) is shadowed on its own
+float lightVisibility(int k, vec3 p) {
+  if (k >= ${LIGHT_SLOTS}) return 1.0;
+  vec4 L = uLight[k];
+  return L.w > 0.0 ? shadowFrom(p, L.xyz, L.w) : 1.0;
+}
 `;
+// three's light loop with a per-light shadow term
+const LIGHTS_BEGIN = THREE.ShaderChunk.lights_fragment_begin.replace('getPointLightInfo( pointLight, geometryPosition, directLight );',
+  'getPointLightInfo( pointLight, geometryPosition, directLight );\n\t\tif ( directLight.visible ) directLight.color *= lightVisibility( UNROLLED_LOOP_INDEX, vWPos );');
+if (LIGHTS_BEGIN === THREE.ShaderChunk.lights_fragment_begin) console.warn('materials: point light loop not found, per-light shadows off');
+
+// shared by every lit material: world position (w = source radius, 0 = unused) of each point light
+export const LIGHT_U = { value: Array.from({ length: LIGHT_SLOTS }, () => new THREE.Vector4()) };
+const occUniforms = () => ({
+  uSunPos: { value: new THREE.Vector3() }, uSunR: { value: 695700 }, uShadowsOn: { value: 1 },
+  uOcc: { value: Array.from({ length: MAX_OCC }, () => new THREE.Vector4()) },
+  uOccM: { value: Array.from({ length: MAX_OCC }, () => new THREE.Matrix3()) }, uOccN: { value: 0 },
+  uLight: LIGHT_U,
+});
 
 // Patch a MeshStandardMaterial with shadows + optional extras. Returns the shared uniforms object.
 export function patchPlanetMaterial(mat, opts = {}) {
   const u = {
-    uSunPos: { value: new THREE.Vector3() }, uSunR: { value: 695700 }, uShadowsOn: { value: 1 },
-    uOcc: { value: Array.from({ length: MAX_OCC }, () => new THREE.Vector4()) }, uOccN: { value: 0 },
+    ...occUniforms(),
     uRingOn: { value: 0 }, uRingN: { value: new THREE.Vector3(0, 1, 0) }, uRingC: { value: new THREE.Vector3() },
     uRingR: { value: new THREE.Vector2(1, 2) }, uRingTex: { value: opts.ringTex || null },
     uNight: { value: opts.night || null }, uSunDirView: { value: new THREE.Vector3(1, 0, 0) },
@@ -149,9 +186,7 @@ export function patchPlanetMaterial(mat, opts = {}) {
         float oceanMask = smoothstep(0.015, 0.09, diffuseColor.b - diffuseColor.r) * smoothstep(0.35, 0.15, diffuseColor.g);
         roughnessFactor = mix(roughnessFactor, 0.38, oceanMask);`);
     }
-    f = f.replace('#include <lights_fragment_end>', `#include <lights_fragment_end>
-      float sunVis = sunVisibility(vWPos);
-      reflectedLight.directDiffuse *= sunVis; reflectedLight.directSpecular *= sunVis;`);
+    f = f.replace('#include <lights_fragment_begin>', LIGHTS_BEGIN);
     let em = `#include <emissivemap_fragment>
       // impact heating: molten region (uHeatD.w = cos of its angular radius; < -1.5 means global).
       // uHeat.x = heat level 0..2 (~ surface temperature 600..2300 K). Glow colour follows a blackbody;
@@ -184,6 +219,22 @@ export function patchPlanetMaterial(mat, opts = {}) {
   return u;
 }
 
+// Spacecraft, rovers and landers: shadowed by the large bodies around the camera (one shared occluder list,
+// filled by app.js), so the ISS goes dark in the Earth's shadow and a rover sees night fall.
+export const CRAFT_U = { ...occUniforms(), uRingOn: { value: 0 }, uRingN: { value: new THREE.Vector3(0, 1, 0) }, uRingC: { value: new THREE.Vector3() }, uRingR: { value: new THREE.Vector2(1, 2) }, uRingTex: { value: null } };
+export function patchCraftMaterial(mat) {
+  if (!mat || !mat.isMeshStandardMaterial || mat.userData.craft || mat.onBeforeCompile !== THREE.Material.prototype.onBeforeCompile) return;
+  mat.userData.craft = true;
+  mat.onBeforeCompile = (sh) => {
+    Object.assign(sh.uniforms, CRAFT_U);
+    sh.vertexShader = 'varying vec3 vWPos;\n' + sh.vertexShader.replace('#include <project_vertex>', '#include <project_vertex>\n vWPos = (modelMatrix * vec4(transformed, 1.0)).xyz;');
+    sh.fragmentShader = SHADOW_GLSL + sh.fragmentShader.replace('#include <lights_fragment_begin>', LIGHTS_BEGIN)
+      .replace('#include <lights_fragment_end>', '#include <lights_fragment_end>\n reflectedLight.indirectSpecular *= mix(0.25, 1.0, sunVisibility(vWPos));'); // the studio reflections dim in shadow too
+  };
+  mat.customProgramCacheKey = () => 'craft';
+  mat.needsUpdate = true;
+}
+
 // ---------------------------------------------------------------- atmosphere (Rayleigh + Mie single scattering)
 export function atmosphereMaterial(p, R) {
   const toR = R * 1000; // per-metre coefficients -> per planet radius
@@ -194,6 +245,9 @@ export function atmosphereMaterial(p, R) {
       uAtm: { value: atmR }, uHr: { value: p.Hr / R }, uHm: { value: p.Hm / R },
       uBR: { value: new THREE.Vector3(...p.rayleigh).multiplyScalar(toR) }, uBM: { value: p.mie * toR },
       uG: { value: p.g }, uI: { value: p.sun }, uVis: { value: 1 },
+      // moons (and anything else) between the air and the Sun, in planet radii: their shadow darkens the sky too
+      uAOcc: { value: Array.from({ length: MAX_OCC }, () => new THREE.Vector4()) },
+      uAOccM: { value: Array.from({ length: MAX_OCC }, () => new THREE.Matrix3()) }, uAOccN: { value: 0 }, uSunA: { value: 0.00465 },
     },
     vertexShader: /* glsl */`
       #include <common>
@@ -209,7 +263,9 @@ export function atmosphereMaterial(p, R) {
       #include <common>
       #include <logdepthbuf_pars_fragment>
       uniform vec3 uCam; uniform vec3 uSun; uniform float uAtm, uHr, uHm, uBM, uG, uI, uVis; uniform vec3 uBR;
+      uniform vec4 uAOcc[${MAX_OCC}]; uniform mat3 uAOccM[${MAX_OCC}]; uniform int uAOccN; uniform float uSunA;
       varying vec3 vRay;
+      ${OCC_GLSL}
       vec2 rs(vec3 o, vec3 d, float r) {
         float b = dot(o, d), c = dot(o, o) - r * r, h = b * b - c;
         if (h < 0.0) return vec2(1e9, -1e9);
@@ -233,6 +289,9 @@ export function atmosphereMaterial(p, R) {
           oR += dR; oM += dM;
           vec2 tl = rs(p, uSun, 1.0);
           if (tl.x > 0.0 && tl.x < tl.y) continue; // in planet shadow
+          float ov = 1.0;
+          for (int k = 0; k < ${MAX_OCC}; k++) { if (k >= uAOccN) break; ov *= 1.0 - occCover(p, uSun, 1e30, uSunA, uAOcc[k], uAOccM[k]); }
+          if (ov < 1e-3) continue;
           float lt = rs(p, uSun, uAtm).y, dl = lt / float(M), lR = 0.0, lM = 0.0;
           for (int j = 0; j < M; j++) {
             vec3 q = p + uSun * (dl * (float(j) + 0.5));
@@ -241,7 +300,7 @@ export function atmosphereMaterial(p, R) {
           }
           vec3 tau = uBR * (oR + lR) + uBM * 1.1 * (oM + lM);
           vec3 att = exp(-tau);
-          sR += dR * att; sM += dM * att;
+          sR += dR * att * ov; sM += dM * att * ov;
         }
         float mu = dot(rd, uSun);
         float pR = 3.0 / (16.0 * PI) * (1.0 + mu * mu);
