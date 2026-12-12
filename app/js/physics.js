@@ -27,7 +27,7 @@ export class Simulation {
   // Fast mode for high time warp: each [i, primary] pair moves on an exact two-body (Kepler) orbit relative to its
   // primary instead of being integrated, so the step is set by the planets around the star, not by the fastest moon.
   setKepler(pairs) {
-    this.kep.fill(0);
+    this.kep.fill(0); this._lN = -1;
     const ok = pairs.filter(([i, p]) => i < this.n && p < this.n && i !== p && !this.ghost[i]);
     for (const [i] of ok) this.kep[i] = 1;
     // primaries before their satellites (a planet of the second star of a binary rides on that star)
@@ -72,17 +72,28 @@ export class Simulation {
   pos(i) { return [this.px[i], this.py[i], this.pz[i]]; }
   vel(i) { return [this.vx[i], this.vy[i], this.vz[i]]; }
 
+  // Index lists rebuilt when the body set or the Kepler set changes: `act` feel and exert gravity (everything that is not
+  // kinematic or on a Kepler orbit), `mov` are moved by the integrator (everything not on a Kepler orbit). With 120 bodies
+  // of which ~90 are probes on real trajectories, looping over the short lists makes a step several times cheaper.
+  _lists() {
+    if (this._lN === this.n && this._lK === this.kepList) return;
+    const act = [], mov = [];
+    for (let i = 0; i < this.n; i++) { if (!this.kep[i]) { mov.push(i); if (!this.ghost[i]) act.push(i); } }
+    this._act = Int32Array.from(act); this._mov = Int32Array.from(mov); this._lN = this.n; this._lK = this.kepList;
+  }
+
   _accel() {
-    const { n, px, py, pz, ax, ay, az, gm, crad, soft, bh } = this;
-    const ghost = this.kepList.length ? this._skip() : this.ghost;
-    ax.fill(0); ay.fill(0); az.fill(0);
+    const { px, py, pz, ax, ay, az, gm, crad, soft, bh } = this;
+    this._lists();
+    const A = this._act, m = A.length;
+    for (let k = 0; k < m; k++) { const i = A[k]; ax[i] = 0; ay[i] = 0; az[i] = 0; }
     let hit = null, tau2 = Infinity;
-    for (let i = 0; i < n; i++) {
+    for (let a = 0; a < m; a++) {
+      const i = A[a];
       const xi = px[i], yi = py[i], zi = pz[i], gi = gm[i], ri = crad[i], si = soft[i];
       let axi = 0, ayi = 0, azi = 0;
-      if (ghost[i]) continue;
-      for (let j = i + 1; j < n; j++) {
-        if (ghost[j]) continue;
+      for (let b = a + 1; b < m; b++) {
+        const j = A[b];
         const dx = px[j] - xi, dy = py[j] - yi, dz = pz[j] - zi;
         const r2 = dx * dx + dy * dy + dz * dz;
         const rs = ri + crad[j];
@@ -105,17 +116,18 @@ export class Simulation {
   }
 
   _drift(dt) {
-    const { n, px, py, pz, vx, vy, vz } = this;
-    for (let i = 0; i < n; i++) { px[i] += vx[i] * dt; py[i] += vy[i] * dt; pz[i] += vz[i] * dt; }
+    const { px, py, pz, vx, vy, vz } = this, M = this._mov;
+    for (let k = 0; k < M.length; k++) { const i = M[k]; px[i] += vx[i] * dt; py[i] += vy[i] * dt; pz[i] += vz[i] * dt; }
   }
 
   _kick(dt) {
-    const { n, vx, vy, vz, ax, ay, az } = this;
-    for (let i = 0; i < n; i++) { vx[i] += ax[i] * dt; vy[i] += ay[i] * dt; vz[i] += az[i] * dt; }
+    const { vx, vy, vz, ax, ay, az } = this, A = this._act;
+    for (let k = 0; k < A.length; k++) { const i = A[k]; vx[i] += ax[i] * dt; vy[i] += ay[i] * dt; vz[i] += az[i] * dt; }
   }
 
   step(dt) {
     let hits = null;
+    this._lists();
     this._drift(C[0] * dt);
     for (let k = 0; k < 3; k++) {
       const h = this._accel();
@@ -155,36 +167,77 @@ export class Simulation {
     this.setBodies(this.snapshot().filter((b, i) => !removed.has(i)));
   }
 
-  _skip() { // bodies left out of the force sum: kinematic ones and, in fast mode, the Kepler satellites
-    if (!this._skipA || this._skipA.length !== this.n) this._skipA = new Uint8Array(this.n);
-    for (let i = 0; i < this.n; i++) this._skipA[i] = this.ghost[i] | this.kep[i];
-    return this._skipA;
-  }
-
   // Advance by simDelta seconds within a CPU budget. Returns simulated time actually advanced.
   advance(simDelta, budgetMs = 10) {
     if (simDelta === 0 || this.n === 0) return 0;
     const t0 = performance.now();
     const sign = Math.sign(simDelta);
     let remaining = Math.abs(simDelta), done = 0, s = 0;
-    const K = this.kepList, rel = K.map(([i, p]) => [this.px[i] - this.px[p], this.py[i] - this.py[p], this.pz[i] - this.pz[p], this.vx[i] - this.vx[p], this.vy[i] - this.vy[p], this.vz[i] - this.vz[p]]);
+    const K = this.kepList, H = K.length ? this._hier(K) : null;
+    // A body with satellites on Kepler orbits stands in for the barycentre of itself and everything that circles it while
+    // the integrator runs, then is put back beside them (so the Sun keeps its wobble around the Solar System barycentre and
+    // the Earth-Moon pair goes round the Sun as one)
+    if (H) for (const rb of H.roots) this._set(rb.index, H.com.get(rb));
     if (!isFinite(this.minTau2)) this._accel();
     while (remaining > 1e-9) {
-      // adaptive: resolve the fastest local dynamical time-scale with ~16 steps
-      const safe = Math.max(0.05, 0.06 * Math.sqrt(this.minTau2));
-      const dt = Math.min(K.length ? 4 * 86400 : this.maxDt, safe, remaining);
+      // adaptive: resolve the fastest local dynamical time-scale with ~16 steps; with nothing pulling on anything else
+      // (one star whose planets all ride on Kepler orbits) a single step covers the whole frame
+      const tau = Math.sqrt(this.minTau2);
+      const safe = Math.max(0.05, 0.06 * tau);
+      const dt = isFinite(tau) ? Math.min(K.length ? 4 * 86400 : this.maxDt, safe, remaining) : remaining;
       this.step(dt * sign);
       remaining -= dt; done += dt;
       if ((++s & 1) === 0 && this.onCheck && this.onCheck()) break; // e.g. tidal disruption needs handling now
       if ((s & 3) === 0 && performance.now() - t0 > budgetMs) break;
     }
-    // satellites: exact Kepler motion relative to where their primary now is
-    K.forEach(([i, p], k) => {
-      const r = rel[k], st = keplerStep(r, this.gm[p] + this.gm[i], done * sign);
-      this.px[i] = this.px[p] + st[0]; this.py[i] = this.py[p] + st[1]; this.pz[i] = this.pz[p] + st[2];
-      this.vx[i] = this.vx[p] + st[3]; this.vy[i] = this.vy[p] + st[4]; this.vz[i] = this.vz[p] + st[5];
-    });
+    if (H) this._placeKepler(H, done * sign);
     return done * sign;
+  }
+
+  _set(i, st) { this.px[i] = st[0]; this.py[i] = st[1]; this.pz[i] = st[2]; this.vx[i] = st[3]; this.vy[i] = st[4]; this.vz[i] = st[5]; }
+  _st(i) { return [this.px[i], this.py[i], this.pz[i], this.vx[i], this.vy[i], this.vz[i]]; }
+
+  // Hierarchy of the Kepler set: for every satellite the barycentre of its own subsystem (planet + moons), its state
+  // relative to the primary body, and the total masses. Kept with body objects so a collision that renumbers the
+  // arrays in the middle of advance() can still be followed.
+  _hier(K) {
+    const kids = new Map(), M = new Map(), com = new Map(), B = this.bodies;
+    for (const [i, p] of K) { if (!kids.has(p)) kids.set(p, []); kids.get(p).push(i); }
+    const visit = (i) => {
+      let m = this.gm[i]; const st = this._st(i).map((x) => x * m);
+      for (const c of kids.get(i) || []) { visit(c); const mc = M.get(c), cc = com.get(c); m += mc; for (let q = 0; q < 6; q++) st[q] += cc[q] * mc; }
+      M.set(i, m); com.set(i, st.map((x) => x / m));
+    };
+    const roots = [...kids.keys()].filter((p) => !this.kep[p]);
+    roots.forEach(visit);
+    const rel = new Map();
+    for (const [i, p] of K) { const c = com.get(i); if (!c) continue; const q = this._st(p); rel.set(i, c.map((x, k) => x - q[k])); }
+    const obj = (m) => new Map([...m].map(([i, v]) => [B[i], v]));
+    return { roots: roots.map((r) => B[r]), kids: new Map([...kids].map(([p, cs]) => [B[p], cs.map((c) => B[c])])), M: obj(M), com: new Map(roots.map((r) => [B[r], com.get(r)])), rel: obj(rel) };
+  }
+
+  // after the integrator: each satellite subsystem moves along its exact Kepler orbit around its primary, and each primary
+  // is placed so that it and its satellites keep the barycentre the integrator moved
+  _placeKepler(H, t) {
+    const idx = (b) => (b && this.bodies[b.index] === b ? b.index : -1);
+    const place = (pb, comNow) => {
+      const p = idx(pb), cs = H.kids.get(pb) || [];
+      const mp = H.M.get(pb);
+      const out = [];
+      let shift = [0, 0, 0, 0, 0, 0];
+      for (const cb of cs) {
+        const mc = H.M.get(cb), r = H.rel.get(cb);
+        if (!r || idx(cb) < 0) continue;
+        const nr = keplerStep(r, this.gm[p] + mc, t);
+        out.push([cb, nr]);
+        for (let q = 0; q < 6; q++) shift[q] += nr[q] * mc / mp;
+      }
+      const pos = comNow.map((x, q) => x - shift[q]);
+      this._set(p, pos);
+      for (const [cb, nr] of out) place(cb, pos.map((x, q) => x + nr[q]));
+    };
+    // the roots stood in for their barycentres during the step: their current state is that barycentre
+    for (const rb of H.roots) { const r = idx(rb); if (r >= 0) place(rb, this._st(r)); }
   }
 }
 

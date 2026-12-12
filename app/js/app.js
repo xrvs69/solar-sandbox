@@ -142,7 +142,9 @@ const debris = new Debris(24000);
 let simTime = Date.now();
 let paused = false, direction = 1;
 let warp = 3600; // s per s
-const WARP_MIN = 1, WARP_MAX = 365.25 * 86400 * 100;
+const WARP_MIN = 1, WARP_MAX = 365.25 * 86400 * 1e4; // up to 10 000 years per second
+// JavaScript dates end at ±8.64e15 ms (about the year 275 760): the clock stops just short of that
+const TIME_LIMIT = 8.6e15;
 // user settings (persisted per viewer)
 const SET_DEFAULT = { trailLen: 600, orbitOpacity: 0.45, labelSize: 12, lineMode: 'body', lineColor: '#6cc7ff', fov: 50, accent: '#6cc7ff', mouseSens: 1, zoomSens: 1, invertZoom: false, uiScale: 1 };
 const SET = Object.assign({}, SET_DEFAULT, loadPref('solar.settings', {}) || {});
@@ -1277,6 +1279,7 @@ function setWarp(w) {
 }
 function fmtRate(w) {
   if (w < 1.05) return 'czas rzeczywisty';
+  if (w >= 999.5 * 31557600) return `${Math.round(w / 31557600).toLocaleString('pl-PL')} lat / s`;
   if (w < 60) return `${w.toFixed(w < 10 ? 1 : 0).replace('.', ',')} s / s`;
   const f = (x, d) => x.toFixed(d).replace('.', ',');
   if (w < 3600) return `${f(w / 60, w < 600 ? 1 : 0)} min / s`;
@@ -1285,7 +1288,42 @@ function fmtRate(w) {
   if (w < 365.25 * 86400) return `${f(w / 2629800, 1)} mies. / s`;
   return `${f(w / 31557600, w < 315576000 ? 1 : 0)} lat / s`;
 }
-function togglePause() { paused = !paused; $('pauseBtn').innerHTML = icon(paused ? 'play' : 'pause'); $('pauseBtn').classList.toggle('paused', paused); if (!paused && scrubbing) commitScrub(); }
+// "1 stycznia 2026"; years before 1 CE as "p.n.e." (JavaScript counts them as 0, -1, ...)
+function fmtDay(d) {
+  const y = d.getFullYear();
+  return y > 0 ? d.toLocaleDateString('pl-PL', { year: 'numeric', month: 'long', day: 'numeric' }) : `${d.toLocaleDateString('pl-PL', { month: 'long', day: 'numeric' })} ${(1 - y).toLocaleString('pl-PL')} p.n.e.`;
+}
+function fmtDayShort(d) {
+  const y = d.getFullYear(), p2 = (x) => String(x).padStart(2, '0');
+  return `${p2(d.getDate())}.${p2(d.getMonth() + 1)}.${y > 0 ? y : (1 - y) + ' p.n.e.'}, ${p2(d.getHours())}:${p2(d.getMinutes())}`;
+}
+// seconds of simulated time left before the calendar runs out in this direction
+function timeRoom(sign) { return Math.max(0, (sign < 0 ? simTime + TIME_LIMIT : TIME_LIMIT - simTime) / 1000); }
+function calendarEnd() {
+  if (!paused) togglePause();
+  toast(`Koniec kalendarza: ${fmtDay(new Date(simTime))}. Odwróć bieg czasu (R) albo wybierz datę.`);
+}
+// the measured speed under the slider: what really passes per second, and the mode the physics is in
+function showRate() {
+  const el = $('rate');
+  let tx = '', cls = '', tip = '';
+  if (paused) { tx = 'pauza'; cls = 'paused'; }
+  else if (warp > 1.05) {
+    const lag = rateAvg < warp * 0.9;
+    tx = `faktycznie ${fmtRate(Math.max(rateAvg, 1)).replace('czas rzeczywisty', '1 s / s')}`;
+    cls = lag ? 'lag' : 'ok';
+    tip = lag ? 'Komputer nie nadąża liczyć ruchu w tym tempie, więc symulacja biegnie wolniej niż ustawiono. Pomaga mniej obiektów w symulacji albo niższa rozdzielczość renderowania (zakładka Widok).' : 'Tyle czasu symulacji naprawdę mija w każdej sekundzie.';
+    if (fastOn) tip += fastUltra ? ' Tryb Keplera: księżyce, planety i małe ciała krążą po dokładnych orbitach Keplera wokół swojej gwiazdy lub planety (pełne N-ciał zostaje dla gwiazd i ciał na torach otwartych lub zakłócanych).' : ' Tryb szybki: księżyce, małe ciała i planety innych gwiazd krążą po dokładnych orbitach Keplera, planety Słońca są liczone w pełni (N-ciał).';
+  }
+  const mode = !paused && fastOn ? (fastUltra ? 'Kepler' : 'szybki') : '';
+  if (el.dataset.tx !== tx + mode + cls) {
+    el.dataset.tx = tx + mode + cls;
+    el.className = cls;
+    el.innerHTML = tx ? `<i class="rate-dot"></i><span>${tx}</span>${mode ? `<em class="rate-mode">${mode}</em>` : ''}` : '';
+  }
+  el.title = tip;
+}
+function togglePause() { paused = !paused; $('pauseBtn').innerHTML = icon(paused ? 'play' : 'pause'); $('pauseBtn').classList.toggle('paused', paused); if (!paused && scrubbing) commitScrub(); showRate(); }
 function toggleReverse() { direction *= -1; $('reverseBtn').classList.toggle('active', direction < 0); setWarp(warp); }
 function jump(sec) { jumpGoal = { remaining: Math.abs(sec), sign: Math.sign(sec), total: Math.abs(sec) }; toast(`Przewijam o ${fmtTime(Math.abs(sec))} ${sec < 0 ? 'wstecz' : 'naprzód'}…`); }
 // back to the real Solar System today: removes everything added or changed, ends flights, normal time speed (Ctrl+Z undoes it)
@@ -1704,7 +1742,7 @@ function restoreView() {
 }
 
 // time bar
-const CHIPS = [[1, '1×'], [60, '1 min'], [3600, '1 h'], [86400, '1 d'], [7 * 86400, '1 tydz.'], [2629800, '1 mies.'], [31557600, '1 rok'], [315576000, '10 lat']];
+const CHIPS = [[1, '1×'], [60, '1 min'], [3600, '1 h'], [86400, '1 d'], [7 * 86400, '1 tydz.'], [2629800, '1 mies.'], [31557600, '1 rok'], [315576000, '10 lat'], [3155760000, '100 lat'], [31557600000, '1000 lat']];
 for (const [w, l] of CHIPS) { const b = document.createElement('button'); b.textContent = l; b.dataset.w = w; b.onclick = () => setWarp(w); $('warpChips').appendChild(b); }
 $('warpSlider').oninput = (e) => setWarp(WARP_MIN * Math.pow(WARP_MAX / WARP_MIN, e.target.value / 1000));
 // fine control: buttons and the mouse wheel over the slider change the speed in small steps
@@ -1713,7 +1751,7 @@ $('warpUp').onclick = () => setWarp(warp * 1.25);
 $('warpSlider').addEventListener('wheel', (e) => { e.preventDefault(); setWarp(warp * Math.pow(1.08, -Math.sign(e.deltaY))); }, { passive: false });
 // exact value: click the speed label and type it
 $('warpLabel').onclick = () => {
-  const ed = $('warpEdit'), units = [31557600, 2629800, 604800, 86400, 3600, 60, 1];
+  const ed = $('warpEdit'), units = [31557600000, 31557600, 2629800, 604800, 86400, 3600, 60, 1];
   const u = units.find((x) => warp >= x) || 1;
   $('warpUnit').value = String(u); $('warpNum').value = +(warp / u).toPrecision(4);
   ed.classList.toggle('show'); if (ed.classList.contains('show')) { $('warpNum').focus(); $('warpNum').select(); }
@@ -2598,28 +2636,46 @@ function updateTools(dtReal) { updatePrediction(dtReal); updateHZ(); updateSpher
 // ================================================================ fast mode for high time warp
 // Above about 5 days per second the integrator can't follow the moons (Phobos circles Mars in 7.6 h), so moons and
 // planets of other stars, asteroids and comets switch to exact Kepler orbits around their primary; the planets and anything
-// on an unbound or grazing path stay fully N-body. It switches back off below the threshold.
-const FAST_WARP = 4e5;
-let fastOn = false, fastFrame = -99, fastN = -1;
+// on an unbound or grazing path stay fully N-body. Above 20 years per second (Mercury would go round 80 times a second)
+// the planets of the Sun ride on Kepler orbits too, unless something other than the Sun pulls on them noticeably
+// (a visiting star or black hole): then the cost per frame no longer grows with the speed, up to thousands of years per
+// second. The integrator keeps the barycentre of each star with its planets, so the Sun still wobbles. Both modes switch
+// back off below their thresholds.
+const FAST_WARP = 4e5, ULTRA_WARP = 20 * 31557600;
+let fastOn = false, fastUltra = false, fastFrame = -99, fastN = -1;
 function syncFastMode() {
-  const want = jumpGoal ? jumpGoal.total > 20 * 86400 : Math.abs(warp) >= FAST_WARP;
-  if (!want) { if (fastOn) { sim.setKepler([]); fastOn = false; } return; }
-  if (fastOn && frame - fastFrame < 30 && sim.n === fastN) return;
+  const span = jumpGoal ? jumpGoal.total : Math.abs(warp);
+  const want = jumpGoal ? span > 20 * 86400 : span >= FAST_WARP;
+  const ultra = want && (jumpGoal ? span > 50 * 31557600 : span >= ULTRA_WARP);
+  if (!want) { if (fastOn) { sim.setKepler([]); fastOn = false; fastUltra = false; } return; }
+  if (fastOn && ultra === fastUltra && frame - fastFrame < 30 && sim.n === fastN) return;
   computePrimaries();
-  const pairs = [];
+  const pairs = [], n = sim.n, gm = sim.gm;
   for (const b of sim.bodies) {
     const p = b.primary;
     if (!p || b.track || p.track || b.star || !sim.bodies.includes(p)) continue;
-    // around the central star only small bodies (asteroids, comets, dwarf planets: they barely pull on anything) ride on Kepler orbits; the planets stay N-body
-    if (!p.primary && !p.def?.sysId && sim.gm[b.index] > 1000) continue;
-    const i = b.index, j = p.index, mu = sim.gm[i] + sim.gm[j];
+    const i = b.index, j = p.index, mu = gm[i] + gm[j];
+    // around the central star only small bodies (asteroids, comets, dwarf planets: they barely pull on anything) ride on
+    // Kepler orbits; the planets stay N-body, except in the fastest mode when nothing but their star pulls on them much
+    if (!p.primary && !p.def?.sysId && gm[i] > 1000) {
+      if (!ultra) continue;
+      const pi = sim.pos(i), own = mu / dot(sub(pi, sim.pos(j)), sub(pi, sim.pos(j)));
+      let worst = 0;
+      for (let k = 0; k < n; k++) {
+        if (k === i || k === j || sim.ghost[k] || gm[k] < 1) continue;
+        const o = sim.bodies[k]; if (o.primary === b) continue; // its own moons travel with it
+        const d = sub(sim.pos(k), pi), a = gm[k] / dot(d, d);
+        if (a > worst) worst = a;
+      }
+      if (worst > 0.02 * own) continue;
+    }
     const r = sub(sim.pos(i), sim.pos(j)), v = sub(sim.vel(i), sim.vel(j)), R = len(r);
     const E = dot(v, v) / 2 - mu / R; if (E >= 0) continue; // unbound: leave it to the integrator
     const a = -mu / (2 * E), h = len(cross(r, v)), e = Math.sqrt(Math.max(0, 1 - h * h / (mu * a)));
     if (a * (1 - e) < (sim.rad[i] + sim.rad[j]) * 1.5) continue; // grazing or colliding: keep it exact
     pairs.push([i, j]);
   }
-  sim.setKepler(pairs); fastOn = true; fastFrame = frame; fastN = sim.n;
+  sim.setKepler(pairs); fastOn = true; fastUltra = ultra; fastFrame = frame; fastN = sim.n;
 }
 
 // ================================================================ main loop
@@ -2627,7 +2683,7 @@ let last = performance.now(), frame = 0, rateAvg = 0, surfUpFrame = -1;
 // CPU time per frame given to physics; shrinks when frames get slow so the view stays smooth at high time warp
 let physBudget = 12, last0 = performance.now();
 function loop(now) {
-  const dtReal = Math.min((now - last) / 1000, 0.1);
+  const dtRaw = Math.max(0, (now - last) / 1000), dtReal = Math.min(dtRaw, 0.1);
   last = now; frame++;
   const fms = (now - last0) ; last0 = now;
   if (fms > 21) physBudget = Math.max(3, physBudget * 0.85); else if (fms < 18) physBudget = Math.min(12, physBudget + 0.25);
@@ -2635,14 +2691,16 @@ function loop(now) {
   try {
     if (jumpGoal) {
       syncFastMode();
-      const did = sim.advance(jumpGoal.sign * jumpGoal.remaining, 45);
+      const did = sim.advance(jumpGoal.sign * Math.min(jumpGoal.remaining, timeRoom(jumpGoal.sign)), 45);
       debris.advance(sim, did);
       simTime += did * 1000; jumpGoal.remaining -= Math.abs(did);
       if (jumpGoal.remaining <= 1e-6) { jumpGoal = null; toast('Gotowe'); }
+      else if (timeRoom(jumpGoal.sign) <= 0) { jumpGoal = null; calendarEnd(); }
       else $('rate').textContent = `przewijanie ${Math.round((1 - jumpGoal.remaining / jumpGoal.total) * 100)}%`;
     } else if (!paused) {
       syncFastMode();
-      advanced = sim.advance(warp * direction * dtReal, physBudget);
+      const room = timeRoom(direction);
+      if (room > 0) advanced = sim.advance(Math.min(warp * dtReal, room) * direction, physBudget); else calendarEnd();
       debris.advance(sim, advanced);
       simTime += advanced * 1000;
     }
@@ -2652,7 +2710,9 @@ function loop(now) {
     processEvents();
     checkTidal(jumpGoal ? 0 : advanced);
     bhPassThrough(jumpGoal ? 0 : advanced);
-    rateAvg = rateAvg * 0.95 + (dtReal > 0 ? Math.abs(advanced) / dtReal : 0) * 0.05;
+    // measured speed of simulated time, smoothed over about half a second of real time
+    // (against the real frame time: below 10 frames per second the clock is held back and that shows here)
+    if (dtRaw > 0) { const k = 1 - Math.exp(-dtRaw / 0.5); rateAvg += (Math.abs(advanced) / dtRaw - rateAvg) * k; }
     if (!sim.bodies.includes(focus)) focus = sim.bodies[0];
     if (focus) {
       updateCamera(dtReal);
@@ -2677,10 +2737,10 @@ function loop(now) {
     recordHistory(now);
     if (frame % 5 === 0 && focus) {
       const d = new Date(simTime);
-      $('date').textContent = isNaN(d) ? '—' : d.toLocaleDateString('pl-PL', { year: 'numeric', month: 'long', day: 'numeric' });
-      if (!isNaN(d)) $('dateBtnText').textContent = d.toLocaleString('pl-PL', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' });
+      $('date').textContent = isNaN(d) ? '—' : fmtDay(d);
+      if (!isNaN(d)) $('dateBtnText').textContent = fmtDayShort(d);
       $('time').textContent = isNaN(d) ? '' : d.toLocaleTimeString('pl-PL') + ' czasu lokalnego';
-      if (!jumpGoal) { $('rate').textContent = paused ? 'pauza' : (rateAvg < warp * 0.85 && warp > 100 ? `realnie ${fmtRate(rateAvg)}` : fastOn ? 'tryb szybki' : ''); $('rate').title = fastOn ? 'Przy dużej prędkości czasu księżyce i planety innych gwiazd poruszają się po dokładnych orbitach Keplera wokół swojego ciała, a planety wokół Słońca są liczone w pełni (N-ciał). „Realnie” pokazuje, ile czasu symulacji naprawdę mija na sekundę, gdy komputer nie nadąża.' : ''; }
+      if (!jumpGoal) showRate();
       updateInfo();
     }
   } catch (err) { console.error(err); }
@@ -2695,7 +2755,7 @@ applyOpts();
 updateUndoButtons();
 initHD();
 $('driveBtn').onclick = () => { if (focus?.def?.probe) enterDrive(focus.def.probe); };
-window.__solar = { renderer, get drive() { return drive; }, enterDrive: (...a) => enterDrive(...a), exitDrive: () => exitDrive(false), enterWalk: (la, lo, id) => enterWalk(la, lo, '', bodyById(id)), latLonAt: (x, y, id) => latLonAt(x, y, bodyById(id)), get terrQ() { return terrQ; }, camPos: () => camera.position.toArray(), get terrains() { return terrains; }, focusNow: (id, d) => { const b = sim.bodies.find((x) => x.id === id); focus = b; transition = null; cam.dist = cam.distT = d || b.radius * 4; buildInfo(); }, sim, scene, get focus() { return focus; }, setFocus, cam, setWarp, togglePause, resetToDate, S, api, undo, redo, debris, composer, jump, get selection() { return selection; }, get pred() { return predShown; }, trip: { start: (id) => startTrip(id), get state() { return trip; }, lock: (id) => lockOn(id), scale: (i) => zoomToScale(i), get cosmos() { return cosmos; }, materialize: (id) => materialize(tripFind(id)) }, spawnCatalog: (id, rel) => { const b = spawnPreset(CATALOG.find((c) => c.id === id), rel || [0, 0, 0], [0, 0, 0]); afterStructureChange(); return b.id; }, get free() { return free; }, get walk() { return walk; }, walkSet: (o) => { if (walk) Object.assign(walk, o); }, get ground() { return ground; }, shipView: (x, y, z, rx, ry) => { shipGroup.position.set(x, y, z); if (free?.ship) { free.ship.fixView = [x, y, z, rx, ry]; } } };
+window.__solar = { get simTime() { return simTime; }, get rateAvg() { return rateAvg; }, get fastOn() { return fastOn; }, renderer, get drive() { return drive; }, enterDrive: (...a) => enterDrive(...a), exitDrive: () => exitDrive(false), enterWalk: (la, lo, id) => enterWalk(la, lo, '', bodyById(id)), latLonAt: (x, y, id) => latLonAt(x, y, bodyById(id)), get terrQ() { return terrQ; }, camPos: () => camera.position.toArray(), get terrains() { return terrains; }, focusNow: (id, d) => { const b = sim.bodies.find((x) => x.id === id); focus = b; transition = null; cam.dist = cam.distT = d || b.radius * 4; buildInfo(); }, sim, scene, get focus() { return focus; }, setFocus, cam, setWarp, togglePause, resetToDate, S, api, undo, redo, debris, composer, jump, get selection() { return selection; }, get pred() { return predShown; }, trip: { start: (id) => startTrip(id), get state() { return trip; }, lock: (id) => lockOn(id), scale: (i) => zoomToScale(i), get cosmos() { return cosmos; }, materialize: (id) => materialize(tripFind(id)) }, spawnCatalog: (id, rel) => { const b = spawnPreset(CATALOG.find((c) => c.id === id), rel || [0, 0, 0], [0, 0, 0]); afterStructureChange(); return b.id; }, get free() { return free; }, get walk() { return walk; }, walkSet: (o) => { if (walk) Object.assign(walk, o); }, get ground() { return ground; }, shipView: (x, y, z, rx, ry) => { shipGroup.position.set(x, y, z); if (free?.ship) { free.ship.fixView = [x, y, z, rx, ry]; } } };
 // pre-compile the shaders used by collision fragments and flashes so the first impact does not hitch
 try {
   const warm = buildVisual({ id: 'frag_warm', gen: 1, radius: 1, color: '#c98a5a', GM: 1, def: { type: 'custom', procedural: { base: '#6b4a34', light: '#d8a070', dark: '#2a1a12', craters: 0.4 } } }, quality);
@@ -4609,7 +4669,7 @@ setTimeout(fetchLive, 4000); setInterval(fetchLive, 30 * 60000);
 function untrack(b) {
   if (!b || !b.track) return;
   if (b.hidden) return;
-  b.track = null; sim.ghost[b.index] = 0;
+  b.track = null; sim.ghost[b.index] = 0; sim._lN = -1;
   const L = probeLines.get(b.id); if (L) L.visible = false;
   toast(`${b.name} leci teraz według fizyki symulacji (nie trzyma się już prawdziwej trajektorii). Ctrl+Z przywraca.`);
 }

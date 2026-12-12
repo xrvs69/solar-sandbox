@@ -200,18 +200,18 @@
   <div class="warpbox">
     <div class="warp-top">
       <span class="lbl">Prędkość czasu</span>
-      <button id="warpLabel" class="val-btn" title="Kliknij, aby wpisać dokładną prędkość"></button>
       <span id="rate"></span>
+      <button id="warpLabel" class="val-btn" title="Ustawiona prędkość. Kliknij, aby wpisać dokładną wartość"></button>
     </div>
     <div class="slider-row">
-      <button class="step" id="warpDown" title="Wolniej (−)">−</button>
+      <button class="step" id="warpDown" title="Wolniej (−)"><i data-icon="minus"></i></button>
       <input id="warpSlider" type="range" min="0" max="1000" value="500" title="Przeciągnij lub użyj kółka myszy nad suwakiem">
-      <button class="step" id="warpUp" title="Szybciej (+)">+</button>
+      <button class="step" id="warpUp" title="Szybciej (+)"><i data-icon="plus"></i></button>
     </div>
     <div class="chips tiny" id="warpChips"></div>
     <div id="warpEdit" class="pop-edit">
       <input id="warpNum" type="number" min="0" step="any">
-      <select id="warpUnit"><option value="1">s</option><option value="60">min</option><option value="3600">godz.</option><option value="86400" selected>dni</option><option value="604800">tyg.</option><option value="2629800">mies.</option><option value="31557600">lat</option></select>
+      <select id="warpUnit"><option value="1">s</option><option value="60">min</option><option value="3600">godz.</option><option value="86400" selected>dni</option><option value="604800">tyg.</option><option value="2629800">mies.</option><option value="31557600">lat</option><option value="31557600000">tys. lat</option></select>
       <span class="dim">na sekundę</span>
       <button id="warpSet" class="primary">Ustaw</button>
     </div>
@@ -230,9 +230,9 @@
   <div class="histbox" title="Historia: przewiń symulację wstecz">
     <div class="warp-top"><span class="lbl">Historia</span><span id="histLabel" class="dim"></span></div>
     <div class="slider-row">
-      <button class="step" id="histPrev" title="Klatka wstecz">‹</button>
+      <button class="step" id="histPrev" title="Klatka wstecz"><i data-icon="left"></i></button>
       <input id="histSlider" type="range" min="0" max="0" value="0">
-      <button class="step" id="histNext" title="Klatka naprzód">›</button>
+      <button class="step" id="histNext" title="Klatka naprzód"><i data-icon="right"></i></button>
     </div>
     <div class="tctl"><button id="dateBtn" class="date-btn" title="Ustaw datę (pozycje planet z efemeryd)"><i data-icon="calendar"></i><span id="dateBtnText">Wybierz datę…</span></button><button id="nowBtn" class="icon-btn" title="Wróć do teraz (N)"><i data-icon="now"></i></button></div>
   </div>
