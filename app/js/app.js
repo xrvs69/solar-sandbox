@@ -35,16 +35,20 @@ for (const s of SMALL) CATALOG.push({ id: 'cat_sb_' + s.id, cat: 'small', sb: s.
   sub: `${s.kindName.toLowerCase()} · a = ${String(s.a).replace('.', ',')} AU · obieg ${s.period < 1000 ? s.period.toFixed(1).replace('.', ',') : Math.round(s.period).toLocaleString('pl-PL')} lat`, note: s.note });
 let probePathT = -Infinity;
 const DEG_ = Math.PI / 180, roverTracks = new Map();
+const terrains = new Map(); // body id -> PlanetTerrain (render/terrain.js), built when the camera comes close
+let drive = null; // the rover being driven on Mars, see enterDrive
+let daySky = 0, surfExpo = 1; // 0..1 while standing under a sunlit atmosphere: orbits, belts and paths are hidden then
 const _sa = new THREE.Vector3(), _sb = new THREE.Vector3(), _sc = new THREE.Vector3(), _sm = new THREE.Matrix4();
 function bodyById(id) { return sim.bodies.find((b) => b.id === id); }
 for (const p of PROBES) CATALOG.push({ id: 'cat_probe_' + p.id, cat: 'probe', probe: p.id, model: p.model, name: p.name, GM: p.GM, radius: p.size, color: p.color,
   sub: p.kind === 'surface' ? `${p.tag.toLowerCase()} na ${p.host === 'venus' ? 'Wenus' : 'Marsie'} · ${p.agency} · lądowanie ${new Date(p.t0).getFullYear()}` : p.kind === 'hyperbolic' ? `obiekt międzygwiezdny · odkryty ${p.found.slice(0, 4)}` : `${p.id === 'roadster' ? 'samochód na orbicie Słońca' : 'sonda'} · ${p.agency} · start ${new Date(p.t0).getFullYear()}`, note: `${p.status}. ${p.note}` });
 import { setSurfaceRenderer, SURFACES, SB_SURFACE } from './render/surface.js';
 import { Ground, PROVIDERS, R_EARTH, dirOf } from './render/ground.js';
+import { PlanetTerrain } from './render/terrain.js';
 import { setExoRenderer, pumpExo, starSurface } from './render/exo.js';
 import { buildCosmos, COSMIC, cosmicPos, scaleName } from './render/cosmos.js';
 import { SYSTEMS, HOME, LY_KM as TLY, PC_KM } from './travel.js';
-import { trackSun, PROBES, ROVERS, probeById, probeRel, probePath, parseTraverse, setLiveState, solOf } from './probes.js';
+import { trackSun, PROBES, ROVERS, probeById, probeRel, probePath, parseTraverse, setLiveState, solOf, buildProbeModel } from './probes.js';
 import { SMALL, smallById, smallPos, buildCometFx, buildBelt } from './smallbodies.js';
 hydrateIcons();
 
@@ -373,7 +377,7 @@ function recordTrails(now) {
 }
 const _tcol = new THREE.Color();
 function drawTrail(b) {
-  if (!S.trails || b === focus || b.track || b.trailN < 2 || styleOf(b).trail === false) { b.trail.visible = false; return; }
+  if (!S.trails || daySky > 0.4 || b === focus || b.track || b.trailN < 2 || styleOf(b).trail === false) { b.trail.visible = false; return; }
   const pa = b.trail.geometry.attributes.position, ca = b.trail.geometry.attributes.color;
   const n = Math.min(b.trailN, Math.max(2, SET.trailLen | 0)), col = _tcol.set(trailColorOf(b));
   for (let k = 0; k < n; k++) {
@@ -937,7 +941,8 @@ const ease = (s) => s < 0.5 ? 4 * s * s * s : 1 - Math.pow(-2 * s + 2, 3) / 2;
 
 function updateCamera(dtReal) {
   if (free) { updateFreeCamera(dtReal); return; }
-  if (walk) { const e = earthBody(); if (e) origin = sim.pos(e.index); return; }
+  if (walk) { origin = sim.pos(walk.body.index); return; }
+  if (drive) { origin = sim.pos(drive.body.index); return; }
   stepZoomAnim(dtReal);
   const k = 1 - Math.exp(-dtReal * 10);
   cam.az += (cam.azT - cam.az) * k;
@@ -1007,6 +1012,7 @@ canvas.addEventListener('pointermove', (e) => {
   }
   if (free) { if ((e.ctrlKey || e.metaKey) && !trip && !free.ship) freeOrbit(dx, dy); else freeLook(dx, dy); return; }
   if (walk) { walkLook(dx, dy); return; }
+  if (drive) { driveLook(dx, dy); return; }
   if (drag.look) {
     cam.tilt = Math.max(-1.5, Math.min(1.5, cam.tilt + dy * 0.003 * SET.mouseSens));
     cam.yaw -= dx * 0.003 * SET.mouseSens;
@@ -1032,6 +1038,7 @@ canvas.addEventListener('dblclick', (e) => { const b = pickAt(e.clientX, e.clien
 const onWheel = (e) => {
   e.preventDefault();
   const zs = SET.zoomSens ?? 1;
+  if (drive) { drive.camDist = Math.min(0.2, Math.max(0.0025, drive.camDist * Math.exp(Math.sign(e.deltaY) * (SET.invertZoom ? -1 : 1) * 0.15 * zs))); return; }
   if (walk) { walk.alt = Math.min(400, Math.max(0.0017, walk.alt * Math.exp(Math.sign(e.deltaY) * (SET.invertZoom ? -1 : 1) * 0.18 * zs))); return; }
   if (free && trip) { // during an autopilot flight the wheel moves the camera away from (or back to) the craft
     const k = Math.exp((SET.invertZoom ? -1 : 1) * Math.sign(e.deltaY) * Math.min(Math.abs(e.deltaY), 200) * 0.0022 * zs * 1.6);
@@ -1086,9 +1093,9 @@ window.addEventListener('keydown', (e) => {
   if (e.key === 'F2') { e.preventDefault(); wantShot = true; return; }
   if (typing || ctrl || e.altKey) return;
   const k = e.key.toLowerCase();
-  if ((free || walk) && FLY_KEYS.has(e.code)) { keys.add(e.code); e.preventDefault(); return; }
+  if ((free || walk || drive) && FLY_KEYS.has(e.code)) { keys.add(e.code); e.preventDefault(); return; }
   if (free && /^(Digit|Numpad)[0-9]$/.test(e.code)) { const d = +e.code.slice(-1); setFreeSpeed(d ? FLY_PRESETS[d - 1][1] : null); e.preventDefault(); return; }
-  if (k === 'v') { if (walk) exitWalk(); toggleFree(); return; }
+  if (k === 'v') { if (walk) exitWalk(); if (drive) exitDrive(true); if (drive) exitDrive(true); toggleFree(); return; }
   if (k === 'c') { toggleShip(); return; }
   if (e.code === 'Space') { togglePause(); e.preventDefault(); }
   else if (e.key === '+' || e.key === '=') setWarp(warp * 2.5);
@@ -1098,6 +1105,7 @@ window.addEventListener('keydown', (e) => {
   else if (k === 'r') toggleReverse();
   else if (k === 'n') nowReset();
   else if (e.key === 'Escape' && walk) { exitWalk(); }
+  else if (e.key === 'Escape' && drive) { exitDrive(false); }
   else if (e.key === 'Escape' && layout.editing) toggleLayoutEdit();
   else if (e.key === 'Escape') { if (objDrag) cancelObjDrag(); else if (selection.size || inspOpen) clearSelection(); setThrowMode(false); closeCtx(); $('helpOverlay').classList.remove('show'); $('settingsOverlay').classList.remove('show'); $('calPop').classList.remove('show'); }
   else if (e.key === 'Delete') { if (selection.size) deleteBodies([...selection]); else deleteFocus(); }
@@ -1283,7 +1291,7 @@ function jump(sec) { jumpGoal = { remaining: Math.abs(sec), sign: Math.sign(sec)
 // back to the real Solar System today: removes everything added or changed, ends flights, normal time speed (Ctrl+Z undoes it)
 function realReset() {
   pushUndo('prawdziwy Układ Słoneczny');
-  if (walk) exitWalk();
+  if (walk) exitWalk(); if (drive) exitDrive(true);
   if (free) exitFree(true);
   trip = null; lockT = null; jumpGoal = null;
   clearSelection();
@@ -1402,7 +1410,8 @@ function stellarFluxAt(i) {
 }
 function updateInfo() {
   const i = focus.index;
-  if (focus.def.type === 'probe') { $('infoRows').innerHTML = probeRows(focus).map(([k, v]) => `<tr><td>${k}</td><td>${v}</td></tr>`).join(''); if (!document.activeElement?.closest?.('#right')) fillEditor(); return; }
+  if (focus.def.type === 'probe') { $('driveBtn').style.display = focus.def.surface === 'mars' && DRIVABLE.has(focus.def.model) ? '' : 'none'; $('infoRows').innerHTML = probeRows(focus).map(([k, v]) => `<tr><td>${k}</td><td>${v}</td></tr>`).join(''); if (!document.activeElement?.closest?.('#right')) fillEditor(); return; }
+  $('driveBtn').style.display = 'none';
   const rows = [];
   const R = sim.rad[i], M = sim.gm[i] / G;
   rows.push(['Masa', fmtSci(M, 'kg')]);
@@ -1795,11 +1804,11 @@ document.querySelectorAll('[data-act]').forEach((b) => { b.onclick = () => {
   else if (a === 'ui') document.body.classList.toggle('hide-ui');
   else if (a === 'help') $('helpOverlay').classList.toggle('show');
   else if (a === 'settings') openSettings();
-  else if (a === 'fly') { if (walk) exitWalk(); toggleFree(); }
+  else if (a === 'fly') { if (walk) exitWalk(); if (drive) exitDrive(true); toggleFree(); }
   else if (a === 'lock') { const l = layout.toggleLock(); syncLockBtn(); toast(l ? 'Układ paneli zablokowany' : 'Panele można przesuwać (uchwyt u góry) i zmieniać ich rozmiar (krawędzie)'); }
   else if (a === 'layout') toggleLayoutEdit();
   else if (a === 'real') realReset();
-  else if (a === 'walk') { if (walk) exitWalk(); else enterWalkPicker(); }
+  else if (a === 'walk') { if (walk) exitWalk(); if (drive) exitDrive(true); else enterWalkPicker(); }
   else if (a === 'full') { if (document.fullscreenElement) document.exitFullscreen(); else document.documentElement.requestFullscreen(); }
 }; });
 $('helpOverlay').onclick = (e) => { if (e.target.id === 'helpOverlay') e.currentTarget.classList.remove('show'); };
@@ -1990,7 +1999,7 @@ function updateVisuals(frame, dtReal, tSec) {
     if (v.probe) {
       v.group.visible = !b.hidden && !tooFar;
       const tgt = sim.bodies.find((x) => x.id === (PROBE_AIM[b.def.probe] === 'sun' ? 'sun' : 'earth'));
-      if (b.def.surface) { if (b.surfQ && b.track) v.mesh.quaternion.copy(b.surfQ); const gp = v.mesh.userData.ground; if (gp) { gp.visible = !!b.track; gp.children[0].material.depthFunc = camDistB > 3 ? THREE.LessEqualDepth : THREE.AlwaysDepth; if (gp.userData.haze) gp.userData.haze.visible = camDistB < 1.2; } }
+      if (b.def.surface) { if (b.surfQ && b.track) v.mesh.quaternion.copy(b.surfQ); const gp = v.mesh.userData.ground; if (gp) { gp.visible = !!b.track && !terrainOf(bodyById(b.def.surface)); gp.children[0].material.depthFunc = camDistB > 3 ? THREE.LessEqualDepth : THREE.AlwaysDepth; if (gp.userData.haze) gp.userData.haze.visible = camDistB < 1.2; } }
       else if (PROBE_AIM[b.def.probe] === 'tumble') { // the Roadster and its stage tumble slowly (period about 4.8 min)
         const per = probeById(b.def.probe)?.spin || 285.4;
         v.mesh.quaternion.setFromAxisAngle(_b.set(0.35, 0.9, 0.25).normalize(), ((simTime / 1000) % per) / per * 2 * Math.PI);
@@ -2073,7 +2082,7 @@ function updateVisuals(frame, dtReal, tSec) {
       v.u.uTime.value = tSec;
     }
 
-    const showOrbit = S.orbits && styleOf(b).orbit !== false && (!(b.def.sbKind || b.gen > 0) || S.smallOrbits || b === focus || selection.has(b)) && b.primary && sim.bodies.includes(b.primary) && (b !== focus || cam.dist > R * 60) && !(b.star && !b.primary.star && false);
+    const showOrbit = S.orbits && daySky < 0.4 && styleOf(b).orbit !== false && (!(b.def.sbKind || b.gen > 0) || S.smallOrbits || b === focus || selection.has(b)) && b.primary && sim.bodies.includes(b.primary) && (b !== focus || cam.dist > R * 60) && !(b.star && !b.primary.star && false);
     if (showOrbit) {
       if (frame % 6 === (i % 6) || b === focus || !b.orbitEl) updateOrbit(b);
       toThree(sub(add(sim.pos(b.primary.index), b.orbitShift || [0, 0, 0]), origin), b.orbit.position);
@@ -2156,6 +2165,9 @@ function updateVisuals(frame, dtReal, tSec) {
       day = THREE.MathUtils.smoothstep(up.dot(au.uSun.value), -0.12, 0.08) * (1 - (h - 1) / (au.uAtm.value - 1));
     }
   }
+  const sbody = walk?.body || drive?.body, sT = sbody && terrains.get(sbody.id);
+  if (sT && sT.sunElev != null && !(sbody.vis?.atm)) day = Math.max(day, 0.75 * THREE.MathUtils.smoothstep(sT.sunElev, -1, 4)); // airless day: the glare of the ground hides faint stars
+  daySky = (walk || drive) ? day : 0;
   const sb = +$('starBright').value * (1 - 0.97 * day) * (1 - 0.6 * glare) * cosmosSky;
   if (stars) stars.material.uniforms.uBright.value = sb;
   sky.material.color.setScalar(0.34 * sb);
@@ -2521,6 +2533,7 @@ function loop(now) {
       updateVisuals(frame, dtReal, now / 1000);
       updateLock(); autoMaterialize(); pumpExo(3);
       updateGroundLayer(dtReal);
+      updateTerrains(dtReal);
       updateBelts();
       updateGrid();
       drawDebris();
@@ -2554,7 +2567,8 @@ setWarp(warp);
 applyOpts();
 updateUndoButtons();
 initHD();
-window.__solar = { renderer, focusNow: (id, d) => { const b = sim.bodies.find((x) => x.id === id); focus = b; transition = null; cam.dist = cam.distT = d || b.radius * 4; buildInfo(); }, sim, scene, get focus() { return focus; }, setFocus, cam, setWarp, togglePause, resetToDate, S, api, undo, redo, debris, composer, jump, get selection() { return selection; }, get pred() { return predShown; }, trip: { start: (id) => startTrip(id), get state() { return trip; }, lock: (id) => lockOn(id), scale: (i) => zoomToScale(i), get cosmos() { return cosmos; }, materialize: (id) => materialize(tripFind(id)) }, spawnCatalog: (id, rel) => { const b = spawnPreset(CATALOG.find((c) => c.id === id), rel || [0, 0, 0], [0, 0, 0]); afterStructureChange(); return b.id; }, get free() { return free; }, get walk() { return walk; }, walkSet: (o) => { if (walk) Object.assign(walk, o); }, get ground() { return ground; }, shipView: (x, y, z, rx, ry) => { shipGroup.position.set(x, y, z); if (free?.ship) { free.ship.fixView = [x, y, z, rx, ry]; } } };
+$('driveBtn').onclick = () => { if (focus?.def?.probe) enterDrive(focus.def.probe); };
+window.__solar = { renderer, get drive() { return drive; }, enterDrive: (...a) => enterDrive(...a), exitDrive: () => exitDrive(false), enterWalk: (la, lo, id) => enterWalk(la, lo, '', bodyById(id)), latLonAt: (x, y, id) => latLonAt(x, y, bodyById(id)), camPos: () => camera.position.toArray(), get terrains() { return terrains; }, focusNow: (id, d) => { const b = sim.bodies.find((x) => x.id === id); focus = b; transition = null; cam.dist = cam.distT = d || b.radius * 4; buildInfo(); }, sim, scene, get focus() { return focus; }, setFocus, cam, setWarp, togglePause, resetToDate, S, api, undo, redo, debris, composer, jump, get selection() { return selection; }, get pred() { return predShown; }, trip: { start: (id) => startTrip(id), get state() { return trip; }, lock: (id) => lockOn(id), scale: (i) => zoomToScale(i), get cosmos() { return cosmos; }, materialize: (id) => materialize(tripFind(id)) }, spawnCatalog: (id, rel) => { const b = spawnPreset(CATALOG.find((c) => c.id === id), rel || [0, 0, 0], [0, 0, 0]); afterStructureChange(); return b.id; }, get free() { return free; }, get walk() { return walk; }, walkSet: (o) => { if (walk) Object.assign(walk, o); }, get ground() { return ground; }, shipView: (x, y, z, rx, ry) => { shipGroup.position.set(x, y, z); if (free?.ship) { free.ship.fixView = [x, y, z, rx, ry]; } } };
 // pre-compile the shaders used by collision fragments and flashes so the first impact does not hitch
 try {
   const warm = buildVisual({ id: 'frag_warm', gen: 1, radius: 1, color: '#c98a5a', GM: 1, def: { type: 'custom', procedural: { base: '#6b4a34', light: '#d8a070', dark: '#2a1a12', craters: 0.4 } } }, quality);
@@ -2755,18 +2769,50 @@ document.querySelector('#layoutBar .lb-reset').onclick = () => { layout.reset();
 function syncLockBtn() { const b = document.querySelector('[data-act=lock]'); if (!b) return; b.innerHTML = icon(layout.locked ? 'lock' : 'unlock'); b.classList.toggle('active', layout.locked); b.title = layout.locked ? 'Układ zablokowany: kliknij, aby przesuwać panele' : 'Zablokuj przesuwanie paneli'; }
 syncLockBtn();
 
-// ---------------------------------------------------------------- Earth close-ups: streamed imagery + terrain, standing on the ground
+// ---------------------------------------------------------------- standing on a surface
+// Earth: streamed imagery + terrain tiles (ground.js). The Moon, Mercury, Venus and Mars: real elevation and colour
+// maps from NASA/USGS refined with procedural detail and materials (render/terrain.js), with an optional rover on Mars.
 const ground = new Ground({ renderer, maxAniso: renderer.capabilities.getMaxAnisotropy() });
 scene.add(ground.group);
-let walk = null; // { lat, lon (rad), alt (km above terrain), heading, pitch, name }
-const PLACES = [
-  ['Warszawa – Pałac Kultury', 52.2318, 21.0060], ['Kraków – Wawel', 50.0540, 19.9354], ['Tatry – Morskie Oko', 49.1975, 20.0700], ['Gdańsk – Długi Targ', 54.3485, 18.6532],
-  ['Mount Everest', 27.9881, 86.9250], ['Wielki Kanion', 36.0570, -112.1430], ['Nowy Jork – Manhattan', 40.7484, -73.9857], ['Paryż – wieża Eiffla', 48.8584, 2.2945],
-  ['Piramidy w Gizie', 29.9792, 31.1342], ['Rio de Janeiro', -22.9519, -43.2105], ['Matterhorn', 45.9763, 7.6586], ['Sahara – Erg Chebbi', 31.1450, -3.9690],
-  ['Islandia – Vík', 63.4186, -19.0060], ['Fudżi', 35.3606, 138.7274], ['Yosemite – El Capitan', 37.7340, -119.6377], ['Dubaj – Burdż Chalifa', 25.1972, 55.2744],
-  ['Wielka Rafa Koralowa', -18.2871, 147.6992], ['Wodospad Niagara', 43.0799, -79.0747], ['Himalaje – K2', 35.8800, 76.5151], ['Antarktyda – Góry Transantarktyczne', -85.0, -165.0],
-];
+let walk = null; // { body, lat, lon (rad), alt (km above terrain), heading, pitch, name, ground }
+const PLACES = {
+  earth: [
+    ['Warszawa – Pałac Kultury', 52.2318, 21.0060], ['Kraków – Wawel', 50.0540, 19.9354], ['Tatry – Morskie Oko', 49.1975, 20.0700], ['Gdańsk – Długi Targ', 54.3485, 18.6532],
+    ['Mount Everest', 27.9881, 86.9250], ['Wielki Kanion', 36.0570, -112.1430], ['Nowy Jork – Manhattan', 40.7484, -73.9857], ['Paryż – wieża Eiffla', 48.8584, 2.2945],
+    ['Piramidy w Gizie', 29.9792, 31.1342], ['Rio de Janeiro', -22.9519, -43.2105], ['Matterhorn', 45.9763, 7.6586], ['Sahara – Erg Chebbi', 31.1450, -3.9690],
+    ['Islandia – Vík', 63.4186, -19.0060], ['Fudżi', 35.3606, 138.7274], ['Yosemite – El Capitan', 37.7340, -119.6377], ['Dubaj – Burdż Chalifa', 25.1972, 55.2744],
+    ['Wielka Rafa Koralowa', -18.2871, 147.6992], ['Wodospad Niagara', 43.0799, -79.0747], ['Himalaje – K2', 35.8800, 76.5151], ['Antarktyda – Góry Transantarktyczne', -85.0, -165.0],
+  ],
+  moon: [
+    ['Apollo 11 – Morze Spokoju', 0.6741, 23.4730], ['Apollo 15 – Rowa Hadleya', 26.1322, 3.6339], ['Apollo 17 – dolina Taurus-Littrow', 20.1908, 30.7717],
+    ['Krater Tycho – centralny szczyt', -43.31, -11.36], ['Krater Kopernik', 9.62, -20.08], ['Krater Arystarch', 23.7, -47.4], ['Dolina Schrötera', 26.2, -50.8],
+    ['Biegun południowy – krater Shackleton', -89.66, 129.2], ['Chang’e 4 – krater von Kármán', -45.457, 177.588], ['Krater Ciołkowski (niewidoczna strona)', -20.4, 129.1],
+    ['Mons Pico – Morze Deszczów', 45.7, -8.9], ['Krater Klawiusz', -58.4, -14.4],
+  ],
+  mercury: [
+    ['Basen Caloris', 31.0, 164.0], ['Krater Hokusai (promienie)', 57.8, 16.8], ['Krater Raditladi', 27.2, 119.1], ['Basen Rachmaninow', 27.6, 57.6],
+    ['Krater Kuiper', -11.3, -31.5], ['Krater Prokofjew (lód w cieniu)', 85.8, -62.7], ['Krater Sander (wyżłobienia)', 42.4, -154.8], ['Krater Degas', 37.1, -127.3],
+  ],
+  venus: [
+    ['Maat Mons (wulkan)', 0.5, -165.4], ['Maxwell Montes (najwyższe góry)', 65.2, 3.3], ['Lądowisko Wenery 13', -7.5502, -56.31], ['Lądowisko Wenery 14', -13.2502, -49.81], // ~20 m south of the lander, looking at it
+    ['Krater Mead', 12.5, 57.4], ['Sapas Mons', 8.5, -171.7], ['Lakshmi Planum', 68.6, -20.7], ['Alpha Regio (tessera)', -25.5, 4.0], ['Korona Artemis', -35.0, 135.0],
+  ],
+  mars: [
+    ['Krater Gale – Curiosity', -4.5895, 137.4417], ['Krater Jezero – Perseverance', 18.4447, 77.4508], ['Olympus Mons – kaldera', 18.65, -133.8],
+    ['Valles Marineris – Candor Chasma', -6.5, -71.0], ['Valles Marineris – Coprates Chasma', -13.4, -61.4], ['Basen Hellas – dno', -42.4, 70.5], ['Arsia Mons', -8.26, -120.09],
+    ['Krater Gusev – Spirit', -14.5684, 175.4726], ['Meridiani Planum – Opportunity', -1.9462, -5.5266], ['Krater Victoria', -2.05, -5.5], ['Noctis Labyrinthus', -7.0, -102.0],
+    ['Czapa polarna północna', 86.0, 0.0],
+  ],
+};
+const SURF_NAMES = { earth: 'Ziemi', moon: 'Księżycu', mercury: 'Merkurym', venus: 'Wenus', mars: 'Marsie' };
+const SURF_ATTR = {
+  moon: 'Rzeźba: NASA LRO LOLA · kolor: Clementine UVVIS 750 nm (NASA/USGS, domena publiczna) · szczegóły poniżej ~1 km generowane',
+  mercury: 'Rzeźba: NASA MESSENGER (USGS DEM 665 m) · obraz: MESSENGER MDIS (NASA/USGS, domena publiczna) · szczegóły poniżej ~1 km generowane',
+  venus: 'Rzeźba: NASA Magellan (altimetr) · jasność radarowa: Magellan C3-MDIR (NASA/USGS, domena publiczna) · szczegóły poniżej ~5 km generowane',
+  mars: 'Rzeźba: NASA MGS MOLA · kolor: Viking (NASA/USGS, domena publiczna) · albedo TES · szczegóły poniżej ~2 km generowane',
+};
 const earthBody = () => sim.bodies.find((b) => b.id === 'earth' && b.vis);
+const surfBody = (id) => sim.bodies.find((b) => b.id === id && b.vis);
 const _gq = new THREE.Quaternion(), _gqi = new THREE.Quaternion(), _gv = new THREE.Vector3(), _gw = new THREE.Vector3(), _gu = new THREE.Vector3(), _gn = new THREE.Vector3(), _ge = new THREE.Vector3(), _gf = new THREE.Vector3();
 function updateGroundLayer(dt) {
   const e = earthBody();
@@ -2774,7 +2820,7 @@ function updateGroundLayer(dt) {
   let camLocal = null;
   if (on) {
     e.vis.mesh.getWorldQuaternion(_gq); _gqi.copy(_gq).invert();
-    if (walk) placeWalkCamera(e, dt);
+    if (walk && walk.body === e) placeWalkCamera(e, _gq, dt);
     _gv.copy(camera.position).sub(e.vis.group.position);
     const alt = _gv.length() - sim.rad[e.index];
     if (alt < 9000 && Math.abs(sim.rad[e.index] - R_EARTH) < 30) camLocal = _gv.clone().applyQuaternion(_gqi);
@@ -2790,78 +2836,198 @@ function updateGroundLayer(dt) {
   const alt = camLocal.length() - R_EARTH;
   ground.uniforms.uHazeK.value = alt < 80 ? 1 / 140 * Math.exp(-Math.max(0, alt) / 9) : 0;
   const nm = e.vis.u?.uNight?.value; ground.uniforms.uNightTex.value = nm || null; ground.uniforms.uNightOn.value = nm ? 1 : 0;
-  if (walk && frame % 6 === 0) updateWalkHud(e);
+  if (walk && walk.body === e && frame % 6 === 0) updateWalkHud();
 }
-function latLonAt(x, y) {
-  const e = earthBody(); if (!e) return null;
+
+// ---------------------------------------------------------------- terrain engine for the Moon, Mercury, Venus and Mars
+const TERRAIN_IDS = ['moon', 'mercury', 'venus', 'mars'];
+// light at the ground: direct sunlight (Venus: none through the clouds), diffuse sky light, haze (per km), regolith photometry
+const SURF_LIGHT = {
+  moon: { direct: 1, sky: [0, 0, 0], haze: [0, 0, 0], hazeK: 0, ls: 0.6, night: 0 },
+  mercury: { direct: 1, sky: [0, 0, 0], haze: [0, 0, 0], hazeK: 0, ls: 0.55, night: 0 },
+  mars: { direct: 1, sky: [0.3, 0.2, 0.13], haze: [0.42, 0.28, 0.17], hazeK: 1 / 30, ls: 0.15, night: 0 },
+  venus: { direct: 0, sky: [0.75, 0.42, 0.14], haze: [0.36, 0.2, 0.07], hazeK: 1 / 3, ls: 0, night: 1 },
+};
+const _srq = new THREE.Quaternion(), _srqi = new THREE.Quaternion(), _srv = new THREE.Vector3(), _srs = new THREE.Vector3();
+const SUN_GROUND = new THREE.Color(1.0, 0.96, 0.9); // sunlight as a camera on the ground sees it
+const surfSun = new THREE.DirectionalLight(0xffffff, 0); // shadows of rovers and rocks right around the camera
+surfSun.castShadow = true; surfSun.shadow.autoUpdate = false; surfSun.shadow.mapSize.set(2048, 2048);
+surfSun.shadow.bias = -0.0004; surfSun.shadow.normalBias = 0.00001;
+scene.add(surfSun, surfSun.target);
+renderer.shadowMap.enabled = true; renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+function terrainOf(b) { const T = b && terrains.get(b.id); return T && T.state === 'ready' && T.group.visible ? T : null; }
+function updateTerrains(dt) {
+  let shadowAt = null, placed = false;
+  for (const id of TERRAIN_IDS) {
+    const b = surfBody(id); let T = terrains.get(id);
+    const ok = b && !b.hidden && b.def.terrainSrc && S.terrain !== false && Math.abs(sim.rad[b.index] - b.def.radius) < 1 && quality.terrain !== false;
+    if (!ok) { if (T) { T.group.visible = false; } if (b?.vis?.mesh) b.vis.mesh.visible = true; continue; }
+    b.vis.mesh.getWorldQuaternion(_srq); _srqi.copy(_srq).invert();
+    _srv.copy(camera.position).sub(b.vis.group.position);
+    const R = sim.rad[b.index], alt = _srv.length() - R;
+    const near = alt < R * 0.9 || walk?.body === b || drive?.body === b;
+    if (near && !T) {
+      T = new PlanetTerrain(id, { ...b.def.terrainSrc, R: b.def.radius }, { maxAniso: renderer.capabilities.getMaxAnisotropy() });
+      terrains.set(id, T); scene.add(T.group);
+    }
+    if (!T) continue;
+    if (!near || T.state !== 'ready') {
+      T.group.visible = false; b.vis.mesh.visible = true;
+      if (!near && alt > R * 4 && ++T.idle > 900) { T.dispose(); terrains.delete(id); } // free the memory once far away for a while
+      if (walk?.body === b) { placeWalkCamera(b, _srq, dt); placed = true; }
+      continue;
+    }
+    T.idle = 0;
+    T.setExaggeration(walk?.body === b || drive?.body === b ? 1 : S.relief);
+    T.group.position.copy(b.vis.group.position); T.group.quaternion.copy(_srq);
+    if (walk?.body === b) { placeWalkCamera(b, _srq, dt); placed = true; }
+    if (drive?.body === b) updateDrive(b, T, _srq, dt);
+    const camLocal = _srv.copy(camera.position).sub(b.vis.group.position).applyQuaternion(_srqi);
+    const sun = sim.bodies.find((x) => x.star);
+    if (sun) toThree(sub(sim.pos(sun.index), sim.pos(b.index)), _srs).normalize().applyQuaternion(_srqi);
+    const U = T.uniforms, L = SURF_LIGHT[id];
+    U.uSunB.value.copy(_srs); U.uDirect.value = L.direct; U.uSky.value.setRGB(...L.sky); U.uHaze.value.setRGB(...L.haze);
+    U.uHazeK.value = L.hazeK * Math.exp(-Math.max(0, alt) / (id === 'venus' ? 15 : 11)); U.uLS.value = L.ls; U.uNight.value = L.night;
+    U.uShadowQ.value = SET.terrainShadows === false ? 0 : 24;
+    // sunlight on the ground is nearly white (the Sun's light in this app is tinted for the look from space): neutralise it near the surface
+    { const P = STAR_LIGHTS.find((x) => x.intensity > 0) || surfSun, w = 1 - THREE.MathUtils.smoothstep(alt, 30, R * 0.4);
+      U.uLightFix.value.setRGB(1 + (SUN_GROUND.r / Math.max(0.05, P.color.r) - 1) * w, 1 + (SUN_GROUND.g / Math.max(0.05, P.color.g) - 1) * w, 1 + (SUN_GROUND.b / Math.max(0.05, P.color.b) - 1) * w); }
+    T.sunElev = Math.asin(Math.max(-1, Math.min(1, _srs.dot(camLocal) / camLocal.length()))) * 180 / Math.PI;
+    const n = T.update(camLocal, _srq, camera);
+    T.group.visible = n > 0;
+    b.vis.mesh.visible = !(n > 0 && T.complete);
+    if (walk?.body === b && frame % 6 === 0) updateWalkHud();
+    if (drive?.body === b) shadowAt = { b, p: drive.world, r: 0.014, sun: _srs.clone().applyQuaternion(_srq) };
+    else if (walk?.body === b && walk.alt < 0.05) shadowAt = { b, p: camera.position.clone(), r: 0.03, sun: _srs.clone().applyQuaternion(_srq) };
+  }
+  if (walk && walk.body.id !== 'earth' && !placed && walk.body.vis) { walk.body.vis.mesh.getWorldQuaternion(_srq); placeWalkCamera(walk.body, _srq, dt); }
+  // eye/camera adaptation on the ground: a low Sun is exposed up a little, as rover cameras do (never darker than the slider)
+  {
+    const sb = walk?.body || drive?.body, T = sb && terrains.get(sb.id);
+    let f = 1;
+    if (T && T.state === 'ready' && T.sunElev != null && SURF_LIGHT[sb.id].direct > 0) f = Math.min(1.7, Math.max(1, 0.75 / Math.sqrt(Math.max(0.12, Math.sin(Math.max(0, T.sunElev) * DEG_)))));
+    surfExpo += (f - surfExpo) * Math.min(1, dt * 2);
+    renderer.toneMappingExposure = +$('exposure').value * surfExpo;
+  }
+  // the Sun as a shadow-casting light around the rover or the walker (the point light of the Sun is switched off meanwhile)
+  if (shadowAt && SURF_LIGHT[shadowAt.b.id].direct > 0) {
+    const P = STAR_LIGHTS.find((x) => x.intensity > 0);
+    surfSun.color.copy(SUN_GROUND); surfSun.intensity = P ? P.intensity : 3.4;
+    terrains.get(shadowAt.b.id)?.uniforms.uLightFix.value.setRGB(1, 1, 1); // already neutral
+    if (P) P.intensity = 0;
+    surfSun.position.copy(shadowAt.p).addScaledVector(shadowAt.sun, 0.05); surfSun.target.position.copy(shadowAt.p);
+    surfSun.target.updateMatrixWorld();
+    const c = surfSun.shadow.camera; c.left = c.bottom = -shadowAt.r; c.right = c.top = shadowAt.r; c.near = 0.001; c.far = 0.1; c.updateProjectionMatrix();
+    surfSun.shadow.autoUpdate = true;
+  } else { surfSun.intensity = 0; surfSun.shadow.autoUpdate = false; }
+}
+// a point on the terrain (mesh frame, km) and its ground normal, for craft standing on a planet with a terrain engine
+function terrainSurfaceLocal(T, latD, lonD) {
+  const la = latD * DEG_, lo = lonD * DEG_, R = T.R;
+  const d = [Math.cos(la) * Math.cos(lo), Math.sin(la), -Math.cos(la) * Math.sin(lo)];
+  const h = T.heightAt(d[0], d[1], d[2]);
+  const e = [-Math.sin(lo), 0, -Math.cos(lo)], nn = [-Math.sin(la) * Math.cos(lo), Math.cos(la), Math.sin(la) * Math.sin(lo)];
+  const st = 0.0008 / R; // 0.8 m
+  const hp = (a, b) => { const q = norm(add(d, add(scale(e, a * st), scale(nn, b * st)))); return T.heightAt(q[0], q[1], q[2]); };
+  const dhe = (hp(1, 0) - hp(-1, 0)) / 0.0016, dhn = (hp(0, 1) - hp(0, -1)) / 0.0016;
+  const n = norm(sub(d, add(scale(e, dhe), scale(nn, dhn))));
+  return { p: scale(d, R + h), n, h };
+}
+
+// ---------------------------------------------------------------- walking
+function latLonAt(x, y, b = earthBody()) {
+  if (!b) return null;
   const ray = new THREE.Raycaster(); ray.setFromCamera(new THREE.Vector2(x / window.innerWidth * 2 - 1, -(y / window.innerHeight) * 2 + 1), camera);
-  const c = e.vis.group.position, R = sim.rad[e.index];
-  const oc = ray.ray.origin.clone().sub(c), b = oc.dot(ray.ray.direction), cc = oc.lengthSq() - R * R, h = b * b - cc;
+  const c = b.vis.group.position, R = sim.rad[b.index];
+  const oc = ray.ray.origin.clone().sub(c), bb = oc.dot(ray.ray.direction), cc = oc.lengthSq() - R * R, h = bb * bb - cc;
   if (h < 0) return null;
-  const p = ray.ray.origin.clone().addScaledVector(ray.ray.direction, -b - Math.sqrt(h)).sub(c);
-  e.vis.mesh.getWorldQuaternion(_gq); p.applyQuaternion(_gq.invert()).normalize();
+  const p = ray.ray.origin.clone().addScaledVector(ray.ray.direction, -bb - Math.sqrt(h)).sub(c);
+  b.vis.mesh.getWorldQuaternion(_gq); p.applyQuaternion(_gq.invert()).normalize();
   return [Math.asin(p.y) * 180 / Math.PI, Math.atan2(-p.z, p.x) * 180 / Math.PI];
 }
 function enterWalkPicker() {
-  const e = earthBody(); if (!e) { toast('Ziemi nie ma w symulacji'); return; }
-  // stand under the camera if it looks at the Earth, otherwise in Warsaw
-  const ll = focus === e ? latLonAt(window.innerWidth / 2, window.innerHeight / 2) : null;
-  enterWalk(ll ? ll[0] : 52.2318, ll ? ll[1] : 21.006, ll ? null : 'Warszawa – Pałac Kultury');
+  // the body in view if it has a surface to stand on, otherwise the Earth; under the screen centre if it is visible
+  const b = focus && (focus.id === 'earth' || TERRAIN_IDS.includes(focus.id)) && focus.vis ? focus : earthBody();
+  if (!b) { toast('Ziemi nie ma w symulacji'); return; }
+  const ll = focus === b ? latLonAt(window.innerWidth / 2, window.innerHeight / 2, b) : null;
+  const P0 = PLACES[b.id][0];
+  enterWalk(ll ? ll[0] : P0[1], ll ? ll[1] : P0[2], ll ? null : P0[0], b);
 }
-function enterWalk(latDeg, lonDeg, name) {
-  const e = earthBody(); if (!e) return;
+function enterWalk(latDeg, lonDeg, name, b = earthBody()) {
+  if (!b) return;
   const walk0 = walk;
   if (free) exitFree(true);
-  if (!S.tiles) { S.tiles = true; $('optTiles').checked = true; }
-  focus = e; transition = null; buildInfo();
-  walk = { lat: latDeg * Math.PI / 180, lon: lonDeg * Math.PI / 180, alt: walk ? walk.alt : 0.0017, heading: 0, pitch: -0.05, name: name || '' };
+  if (drive) exitDrive(true);
+  if (b.id === 'earth' && !S.tiles) { S.tiles = true; $('optTiles').checked = true; }
+  focus = b; transition = null; buildInfo();
+  const same = walk0 && walk0.body === b;
+  walk = { body: b, lat: latDeg * Math.PI / 180, lon: lonDeg * Math.PI / 180, alt: same ? walk0.alt : 0.0017, heading: 0, pitch: -0.05, name: name || '', ground: null };
   if (!walk0) setWarp(1);
   document.body.classList.add('walking');
   document.querySelector('[data-act=walk]')?.classList.add('active');
-  $('whAttr').textContent = PROVIDERS[ground.provider].attribution + ' · wysokości: AWS Terrain Tiles (Mapzen, USGS, NASA SRTM i inne)';
-  toast(`Stoisz na Ziemi${name ? ': ' + name : ''}. Zdjęcia i teren wczytują się z internetu, ostrość rośnie z każdą sekundą.`);
+  fillWalkHud(b);
+  toast(b.id === 'earth' ? `Stoisz na Ziemi${name ? ': ' + name : ''}. Zdjęcia i teren wczytują się z internetu, ostrość rośnie z każdą sekundą.`
+    : `Stoisz na ${SURF_NAMES[b.id]}${name ? ': ' + name : ''}. Prawdziwa rzeźba terenu z danych misji, szczegóły dobudowują się wokół ciebie.`);
+}
+function fillWalkHud(b) {
+  $('whTitle').textContent = { earth: 'Na powierzchni Ziemi', moon: 'Na powierzchni Księżyca', mercury: 'Na powierzchni Merkurego', venus: 'Na powierzchni Wenus', mars: 'Na powierzchni Marsa' }[b.id];
+  $('whAttr').textContent = b.id === 'earth' ? PROVIDERS[ground.provider].attribution + ' · wysokości: AWS Terrain Tiles (Mapzen, USGS, NASA SRTM i inne)' : SURF_ATTR[b.id];
+  const sel = $('whPlaces'); sel.innerHTML = '<option value="" selected>Przenieś się w znane miejsce…</option>';
+  for (const [n, la, lo] of PLACES[b.id]) { const o = document.createElement('option'); o.value = la + ',' + lo; o.textContent = n; sel.appendChild(o); }
+  $('whDrive').style.display = b.id === 'mars' ? '' : 'none';
 }
 function exitWalk() {
   if (!walk) return;
-  const e = earthBody();
+  const e = walk.body;
   walk = null; keys.clear();
   document.body.classList.remove('walking');
   document.querySelector('[data-act=walk]')?.classList.remove('active');
-  if (e) {
-    _gv.copy(camera.position).sub(e.vis.group.position);
-    const d = Math.max(_gv.length(), sim.rad[e.index] + 300);
-    cam.dist = cam.distT = d; cam.az = cam.azT = Math.atan2(_gv.z, _gv.x); cam.el = cam.elT = Math.asin(Math.max(-1, Math.min(1, _gv.y / _gv.length())));
-    cam.tilt = cam.yaw = 0; cam.distT = Math.max(d, sim.rad[e.index] * 1.6);
-  }
+  if (e && e.vis) leaveSurfaceCamera(e);
+}
+function leaveSurfaceCamera(e) {
+  _gv.copy(camera.position).sub(e.vis.group.position);
+  const d = Math.max(_gv.length(), sim.rad[e.index] + 300);
+  focus = e; transition = null;
+  cam.dist = cam.distT = d; cam.az = cam.azT = Math.atan2(_gv.z, _gv.x); cam.el = cam.elT = Math.asin(Math.max(-1, Math.min(1, _gv.y / _gv.length())));
+  cam.tilt = cam.yaw = 0; cam.distT = Math.max(d, sim.rad[e.index] * 1.6);
 }
 function walkLook(dx, dy) {
   const s = 0.0025 * SET.mouseSens;
   walk.heading += dx * s; walk.pitch = Math.max(-1.55, Math.min(1.55, walk.pitch - dy * s));
 }
-function placeWalkCamera(e, dt) {
+// ground height (km above the reference sphere) under a latitude/longitude (radians), or null while it loads
+function groundUnder(b, lat, lon) {
+  if (b.id === 'earth') return ground.heightAt(lat, lon);
+  const T = terrains.get(b.id);
+  if (T && T.state === 'ready') { const c = Math.cos(lat); return T.heightAt(c * Math.cos(lon), Math.sin(lat), -c * Math.sin(lon)); }
+  if (b.vis?.terrain) { const _d = dirOf(lat, lon, _gn); return terrainHeightAt(b.vis, _d.x, _d.y, _d.z) * S.relief; }
+  return null;
+}
+function placeWalkCamera(e, q, dt) {
   const w = walk;
   // movement on the surface
   const f = (keys.has('KeyW') || keys.has('ArrowUp') ? 1 : 0) - (keys.has('KeyS') || keys.has('ArrowDown') ? 1 : 0);
   const r = (keys.has('KeyD') || keys.has('ArrowRight') ? 1 : 0) - (keys.has('KeyA') || keys.has('ArrowLeft') ? 1 : 0);
   const u = (keys.has('KeyE') || keys.has('PageUp') ? 1 : 0) - (keys.has('KeyQ') || keys.has('PageDown') ? 1 : 0);
   const run = keys.has('ShiftLeft') || keys.has('ShiftRight') ? 6 : 1;
+  const R0 = sim.rad[e.index];
   const sp = Math.max(0.0014, w.alt * 0.9) * run; // km/s: walking pace on the ground, faster higher up
   if (f || r) {
     const ds = sp * dt, ch = Math.cos(w.heading), sh = Math.sin(w.heading);
     const dn = (f * ch - r * sh) * ds, de = (f * sh + r * ch) * ds;
-    w.lat = Math.max(-1.55, Math.min(1.55, w.lat + dn / R_EARTH));
-    w.lon += de / (R_EARTH * Math.max(0.02, Math.cos(w.lat)));
+    w.lat = Math.max(-1.5707, Math.min(1.5707, w.lat + dn / R0));
+    w.lon += de / (R0 * Math.max(0.02, Math.cos(w.lat)));
     if (w.lon > Math.PI) w.lon -= 2 * Math.PI; if (w.lon < -Math.PI) w.lon += 2 * Math.PI;
   }
   if (u) w.alt = Math.min(400, Math.max(0.0017, w.alt * Math.exp(u * dt * 1.2)));
-  const hg = ground.heightAt(w.lat, w.lon);
+  const hg = groundUnder(e, w.lat, w.lon);
   if (hg != null) w.ground = w.ground == null ? hg : w.ground + (hg - w.ground) * (1 - Math.exp(-dt * 8));
-  const R = sim.rad[e.index] + (w.ground || 0) + w.alt;
+  const R = R0 + (w.ground || 0) + w.alt;
   dirOf(w.lat, w.lon, _gu);
   _gn.set(-Math.sin(w.lat) * Math.cos(w.lon), Math.cos(w.lat), Math.sin(w.lat) * Math.sin(w.lon));
   _ge.set(-Math.sin(w.lon), 0, -Math.cos(w.lon));
-  const p = _gu.clone().multiplyScalar(R).applyQuaternion(_gq).add(e.vis.group.position);
-  const up = _gu.clone().applyQuaternion(_gq), north = _gn.clone().applyQuaternion(_gq), east = _ge.clone().applyQuaternion(_gq);
+  const p = _gu.clone().multiplyScalar(R).applyQuaternion(q).add(e.vis.group.position);
+  const up = _gu.clone().applyQuaternion(q), north = _gn.clone().applyQuaternion(q), east = _ge.clone().applyQuaternion(q);
   _gf.copy(north).multiplyScalar(Math.cos(w.heading)).addScaledVector(east, Math.sin(w.heading)).multiplyScalar(Math.cos(w.pitch)).addScaledVector(up, Math.sin(w.pitch));
   camera.position.copy(p); camera.up.copy(up); camera.lookAt(p.clone().add(_gf));
   camera.near = Math.min(Math.max(w.alt * 0.25, 0.0003), 50);
@@ -2870,15 +3036,17 @@ function placeWalkCamera(e, dt) {
 }
 function fmtAlt(km) { return km < 1 ? Math.round(km * 1000) + ' m' : km < 100 ? km.toFixed(km < 10 ? 2 : 1).replace('.', ',') + ' km' : Math.round(km) + ' km'; }
 function updateWalkHud() {
-  const w = walk, la = w.lat * 180 / Math.PI, lo = w.lon * 180 / Math.PI;
+  const w = walk; if (!w) return;
+  const la = w.lat * 180 / Math.PI, lo = w.lon * 180 / Math.PI, earth = w.body.id === 'earth';
   $('whPlace').textContent = (w.name ? w.name + ' · ' : '') + `${Math.abs(la).toFixed(4)}° ${la >= 0 ? 'N' : 'S'}, ${Math.abs(lo).toFixed(4)}° ${lo >= 0 ? 'E' : 'W'}`;
-  $('whInfo').textContent = `teren ${w.ground != null ? Math.round(w.ground * 1000) + ' m n.p.m.' : 'wczytuję…'} · kierunek ${Math.round(((w.heading * 180 / Math.PI) % 360 + 360) % 360)}° · kafelki ${ground.visible}${ground.loading ? ` (wczytuję ${ground.loading + ground.queue.length})` : ''}${ground.failed && !ground.ok ? ' · brak połączenia z serwerem zdjęć' : ''}`;
+  const T = terrains.get(w.body.id);
+  const parts = earth ? `kafelki ${ground.visible}${ground.loading ? ` (wczytuję ${ground.loading + ground.queue.length})` : ''}${ground.failed && !ground.ok ? ' · brak połączenia z serwerem zdjęć' : ''}`
+    : T ? (T.state === 'ready' ? `${T.sunElev == null ? '' : T.sunElev > -0.5 ? `Słońce ${Math.round(T.sunElev)}° nad horyzontem · ` : 'noc · '}fragmenty terenu ${T.visible}${T.loading ? ` (buduję ${T.loading})` : ''}` : T.state === 'error' ? 'błąd terenu: ' + T.error : 'wczytuję mapy wysokości…') : 'wczytuję…';
+  $('whInfo').textContent = `teren ${w.ground != null ? Math.round(w.ground * 1000) + (earth ? ' m n.p.m.' : ' m wzgl. poziomu odniesienia') : 'wczytuję…'} · kierunek ${Math.round(((w.heading * 180 / Math.PI) % 360 + 360) % 360)}° · ${parts}`;
   $('whAltVal').textContent = 'wysokość ' + fmtAlt(w.alt);
   if (document.activeElement !== $('whAlt')) $('whAlt').value = Math.round(Math.log(w.alt / 0.0017) / Math.log(400 / 0.0017) * 1000);
 }
-for (const [n, la, lo] of PLACES) { const o = document.createElement('option'); o.value = la + ',' + lo; o.textContent = n; $('whPlaces').appendChild(o); }
-$('whPlaces').insertAdjacentHTML('afterbegin', '<option value="" selected>Przenieś się w znane miejsce…</option>');
-$('whPlaces').onchange = (e) => { if (!e.target.value) return; const [la, lo] = e.target.value.split(',').map(Number); enterWalk(la, lo, e.target.selectedOptions[0].textContent); walk.ground = null; e.target.value = ''; };
+$('whPlaces').onchange = (e) => { if (!e.target.value || !walk) return; const [la, lo] = e.target.value.split(',').map(Number); enterWalk(la, lo, e.target.selectedOptions[0].textContent, walk.body); e.target.value = ''; };
 $('whCoords').addEventListener('keydown', (e) => {
   e.stopPropagation();
   if (e.key !== 'Enter') return;
@@ -2886,11 +3054,165 @@ $('whCoords').addEventListener('keydown', (e) => {
   if (!m) { toast('Wpisz współrzędne jako: szerokość, długość (np. 49.2, 20.07)'); return; }
   let la = +m[1], lo = +m[3]; if (/s/i.test(m[2] || '')) la = -la; if (/w/i.test(m[4] || '')) lo = -lo;
   if (Math.abs(la) > 90 || Math.abs(lo) > 180) { toast('Współrzędne poza zakresem'); return; }
-  enterWalk(la, lo, ''); walk.ground = null; e.target.blur();
+  enterWalk(la, lo, '', walk ? walk.body : earthBody()); e.target.blur();
 });
 $('whAlt').oninput = (e) => { if (walk) walk.alt = 0.0017 * Math.pow(400 / 0.0017, +e.target.value / 1000); };
 $('whExit').onclick = () => exitWalk();
-$('tileProvider').onchange = (e) => { ground.setProvider(e.target.value); if (walk) $('whAttr').textContent = PROVIDERS[ground.provider].attribution; };
+$('whDrive').onclick = () => { if (walk?.body.id === 'mars') enterDrive('perseverance', walk.lat * 180 / Math.PI, walk.lon * 180 / Math.PI, walk.heading * 180 / Math.PI); };
+$('tileProvider').onchange = (e) => { ground.setProvider(e.target.value); if (walk?.body.id === 'earth') $('whAttr').textContent = PROVIDERS[ground.provider].attribution; };
+
+// ---------------------------------------------------------------- driving a rover on Mars
+// Real terrain under the wheels: the six wheels sit on the ground of the terrain engine (the same surface you see),
+// the body pitches and rolls with it, slopes slow it down (Mars gravity 3.71 m/s²) and the wheels leave tracks.
+const DRIVE_SPEEDS = [['4 cm/s (prawdziwa prędkość)', 0.04], ['0,5 m/s', 0.5], ['2 m/s', 2], ['5 m/s', 5], ['20 m/s (bez ograniczeń)', 20]];
+const DRIVE_MODELS = { msl: { wheels: [[1.07, 1.18], [0.12, 1.18], [-0.98, 1.18]], r: 0.25 }, m2020: { wheels: [[1.07, 1.18], [0.12, 1.18], [-0.98, 1.18]], r: 0.26 },
+  mer: { wheels: [[0.65, 0.63], [0.0, 0.63], [-0.55, 0.63]], r: 0.13 }, sojourner: { wheels: [[0.25, 0.22], [0.0, 0.22], [-0.25, 0.22]], r: 0.065 }, zhurong: { wheels: [[0.9, 0.75], [0.0, 0.75], [-0.9, 0.75]], r: 0.15 } };
+const DRIVABLE = new Set(Object.keys(DRIVE_MODELS));
+const _dq = new THREE.Quaternion(), _dm = new THREE.Matrix4(), _da = new THREE.Vector3(), _db = new THREE.Vector3(), _dc = new THREE.Vector3();
+function enterDrive(roverId, latD, lonD, headingD) {
+  const b = surfBody('mars'); if (!b) { toast('Marsa nie ma w symulacji'); return; }
+  const p = ROVERS.find((r) => r.id === roverId && DRIVABLE.has(r.model)) || ROVERS.find((r) => r.id === 'perseverance');
+  if (latD == null) { const st = probeRel(p, simTime)?.surface; const s0 = p.sites[p.sites.length - 1]; latD = st ? st.lat : s0.lat ?? s0[1]; lonD = st ? st.lon : s0.lon ?? s0[2]; headingD = st?.yaw || 0; }
+  if (walk) { walk = null; document.body.classList.remove('walking'); document.querySelector('[data-act=walk]')?.classList.remove('active'); }
+  if (free) exitFree(true);
+  if (drive) exitDrive(true);
+  const model = buildProbeModel(p.model, 0.001); // metres
+  model.scale.setScalar(0.001); // -> km
+  model.traverse((o) => { if (o.isMesh) { o.castShadow = true; o.receiveShadow = false; } });
+  const holder = new THREE.Group(); holder.add(model); scene.add(holder);
+  const tracks = new THREE.Group(); tracks.name = 'tracks';
+  drive = { body: b, p, model: holder, lat: latD * DEG_, lon: lonD * DEG_, heading: (headingD || 0) * DEG_, speed: 0, pitch: 0, roll: 0, hc: null,
+    camYaw: 0, camPitch: 0.22, camDist: 0.009, max: +($('drSpeed').value || 2), odo: 0, world: new THREE.Vector3(), up: new THREE.Vector3(),
+    tracks, trk: [[], []], trkMesh: [null, null], lastTrk: null, spec: DRIVE_MODELS[p.model] };
+  setWarp(1);
+  focus = b; transition = null; buildInfo();
+  document.body.classList.add('driving');
+  $('drName').textContent = p.name + ' na Marsie';
+  toast(`Sterujesz łazikiem ${p.name}. W/S jazda, A/D skręt, X hamulec, mysz obraca kamerę, kółko przybliża.`);
+}
+function exitDrive(silent) {
+  if (!drive) return;
+  const d = drive; drive = null; keys.clear();
+  d.model.removeFromParent(); d.tracks.removeFromParent();
+  d.model.traverse((o) => { if (o.geometry && !o.geometry.userData.shared) o.geometry.dispose(); });
+  for (const m of d.trkMesh) if (m) m.geometry.dispose();
+  document.body.classList.remove('driving');
+  const real = bodyById('probe_' + d.p.id); if (real?.vis) real.vis.group.visible = true;
+  if (!silent) leaveSurfaceCamera(d.body);
+}
+function driveLook(dx, dy) {
+  const s = 0.004 * SET.mouseSens;
+  drive.camYaw -= dx * s; drive.camPitch = Math.max(-0.05, Math.min(1.45, drive.camPitch + dy * s));
+}
+function updateDrive(b, T, q, dt) {
+  const d = drive, R = T.R, Rm = R * 1000;
+  dt = Math.min(dt, 0.1);
+  // controls
+  const f = (keys.has('KeyW') || keys.has('ArrowUp') ? 1 : 0) - (keys.has('KeyS') || keys.has('ArrowDown') ? 1 : 0);
+  const r = (keys.has('KeyD') || keys.has('ArrowRight') ? 1 : 0) - (keys.has('KeyA') || keys.has('ArrowLeft') ? 1 : 0);
+  const brake = keys.has('KeyX');
+  const target = brake ? 0 : f * d.max * (f < 0 ? 0.5 : 1);
+  const acc = Math.max(0.02, d.max * 0.5) * (brake ? 3 : 1);
+  d.speed += Math.max(-acc * dt, Math.min(acc * dt, target - d.speed));
+  if (f) d.speed -= 3.71 * Math.sin(d.pitch) * dt * (d.max > 1 ? 0.6 : 0.05); // gravity along the slope while driving
+  else if (Math.abs(d.pitch) > 0.6) d.speed -= 3.71 * Math.sin(d.pitch) * dt * 0.3; // only a very steep slope makes it slide on locked wheels
+  if (!f && !brake) d.speed *= Math.exp(-dt * 3); // the wheel motors hold the rover once the throttle is released
+  if (Math.abs(d.pitch) > 0.52 && Math.sign(d.speed) === Math.sign(d.pitch)) d.speed *= Math.exp(-dt * 4); // too steep to climb
+  const turn = r * (d.max <= 0.05 ? 0.12 : 0.55 / (1 + Math.abs(d.speed) / 6));
+  d.heading += turn * dt * (d.speed < -0.01 ? -1 : 1);
+  const ds = d.speed * dt;
+  d.lat = Math.max(-1.5707, Math.min(1.5707, d.lat + Math.cos(d.heading) * ds / Rm));
+  d.lon += Math.sin(d.heading) * ds / (Rm * Math.max(0.02, Math.cos(d.lat)));
+  if (d.lon > Math.PI) d.lon -= 2 * Math.PI; if (d.lon < -Math.PI) d.lon += 2 * Math.PI;
+  d.odo += Math.abs(ds);
+  // local frame on the sphere
+  const cl = Math.cos(d.lat), up = [cl * Math.cos(d.lon), Math.sin(d.lat), -cl * Math.sin(d.lon)];
+  const north = [-Math.sin(d.lat) * Math.cos(d.lon), Math.cos(d.lat), Math.sin(d.lat) * Math.sin(d.lon)], east = [-Math.sin(d.lon), 0, -Math.cos(d.lon)];
+  const ch = Math.cos(d.heading), sh = Math.sin(d.heading);
+  const fwd = add(scale(north, ch), scale(east, sh)), right = add(scale(north, -sh), scale(east, ch));
+  // the six wheels on the ground
+  const W = d.spec.wheels, hw = [];
+  for (const s of [-1, 1]) for (const [x, z] of W) {
+    const o = add(scale(fwd, x / Rm), scale(right, s * z / Rm)), q2 = norm(add(up, o));
+    hw.push({ x, z: s * z, h: T.heightAt(q2[0], q2[1], q2[2]) });
+  }
+  const avg = (fl) => { const a = hw.filter(fl); return a.reduce((s2, w) => s2 + w.h, 0) / a.length; };
+  const xF = W[0][0], xR = W[2][0], zw = W[0][1];
+  const pitchT = Math.atan2((avg((w) => w.x === xF) - avg((w) => w.x === xR)) * 1000, xF - xR);
+  const rollT = Math.atan2((avg((w) => w.z > 0) - avg((w) => w.z < 0)) * 1000, 2 * zw);
+  const hT = hw.reduce((s2, w) => s2 + w.h, 0) / hw.length;
+  const k = 1 - Math.exp(-dt * 14);
+  d.hc = d.hc == null ? hT : d.hc + (hT - d.hc) * k;
+  d.pitch += (pitchT - d.pitch) * k; d.roll += (rollT - d.roll) * k;
+  // orientation: heading, then pitch about the right axis, roll about the forward axis
+  const cp = Math.cos(d.pitch), sp = Math.sin(d.pitch), cr = Math.cos(d.roll), sr = Math.sin(d.roll);
+  let F = add(scale(fwd, cp), scale(up, sp)), U = sub(scale(up, cp), scale(fwd, sp));
+  const Rt = add(scale(right, cr), scale(U, -sr)); U = add(scale(U, cr), scale(right, sr)); F = norm(F);
+  const pos = scale(up, R + d.hc);
+  _da.set(F[0], F[1], F[2]); _db.set(U[0], U[1], U[2]); _dc.set(Rt[0], Rt[1], Rt[2]);
+  _dm.makeBasis(_da, _db, _dc);
+  d.model.quaternion.setFromRotationMatrix(_dm).premultiply(q);
+  d.model.position.set(pos[0], pos[1], pos[2]).applyQuaternion(q).add(b.vis.group.position);
+  d.world.copy(d.model.position); d.up.set(up[0], up[1], up[2]).applyQuaternion(q);
+  const real = bodyById('probe_' + d.p.id); if (real?.vis) real.vis.group.visible = false; // the real one is the one you drive
+  // wheel tracks: two ribbons in the body frame, darker compacted soil
+  if (d.tracks.parent !== T.group) T.group.add(d.tracks);
+  const here = pos;
+  if (!d.lastTrk || len(sub(here, d.lastTrk)) * 1000 > 0.2) {
+    d.lastTrk = here;
+    for (const [side, s] of [[0, -1], [1, 1]]) {
+      const o = add(scale(fwd, W[2][0] / Rm), scale(right, s * zw / Rm)), qd = norm(add(up, o));
+      const h = T.heightAt(qd[0], qd[1], qd[2]);
+      d.trk[side].push({ p: scale(qd, R + h + 0.00002), r: right });
+      if (d.trk[side].length > 3000) d.trk[side].shift();
+    }
+    if (d.trk[0].length > 1) buildTracks(d);
+  }
+  // chase camera behind the rover, above the ground
+  const cy = Math.cos(d.camYaw), sy = Math.sin(d.camYaw);
+  const back = add(scale(fwd, -cy), scale(right, -sy));
+  const tgt = add(pos, scale(up, 0.0012));
+  const cdist = d.camDist;
+  let cp2 = add(tgt, add(scale(back, cdist * Math.cos(d.camPitch)), scale(up, cdist * Math.sin(d.camPitch))));
+  const cd = norm(cp2), ch2 = T.heightAt(cd[0], cd[1], cd[2]);
+  if (len(cp2) < R + ch2 + 0.0006) cp2 = scale(cd, R + ch2 + 0.0006);
+  _da.set(cp2[0], cp2[1], cp2[2]).applyQuaternion(q).add(b.vis.group.position);
+  _db.set(tgt[0], tgt[1], tgt[2]).applyQuaternion(q).add(b.vis.group.position);
+  camera.position.copy(_da); camera.up.copy(d.up); camera.lookAt(_db);
+  camera.near = Math.max(0.00015, Math.min(0.002, cdist * 0.05));
+  camera.updateProjectionMatrix(); camera.updateMatrixWorld();
+  skyCam.quaternion.copy(camera.quaternion);
+  if (frame % 6 === 0) {
+    const la = d.lat / DEG_, lo = d.lon / DEG_;
+    $('drInfo').textContent = `${(Math.abs(d.speed) < 1 ? (d.speed * 100).toFixed(0) + ' cm/s' : d.speed.toFixed(1).replace('.', ',') + ' m/s')} · nachylenie ${Math.round(Math.abs(d.pitch) / DEG_)}° / przechył ${Math.round(Math.abs(d.roll) / DEG_)}° · przejechane ${d.odo < 1000 ? Math.round(d.odo) + ' m' : (d.odo / 1000).toFixed(2).replace('.', ',') + ' km'} · teren ${Math.round(d.hc * 1000)} m${T.sunElev != null ? ' · Słońce ' + (T.sunElev > -0.5 ? Math.round(T.sunElev) + '°' : 'pod horyzontem') : ''}`;
+    $('drPlace').textContent = `${Math.abs(la).toFixed(4)}° ${la >= 0 ? 'N' : 'S'}, ${Math.abs(lo).toFixed(4)}° ${lo >= 0 ? 'E' : 'W'}`;
+  }
+}
+const trackMat = new THREE.MeshBasicMaterial({ color: 0x000000, transparent: true, opacity: 0.22, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 });
+function buildTracks(d) {
+  const anchor = d.trk[0][d.trk[0].length - 1].p;
+  const wid = (d.spec.r * 1.5) / 1000;
+  for (let side = 0; side < 2; side++) {
+    const pts = d.trk[side], n = pts.length;
+    if (n < 2) continue;
+    const pos = new Float32Array(n * 2 * 3), idx = [];
+    for (let i = 0; i < n; i++) {
+      const P = pts[i].p, Rr = pts[i].r;
+      for (let s = 0; s < 2; s++) { const o = (s ? 0.5 : -0.5) * wid; for (let c = 0; c < 3; c++) pos[(i * 2 + s) * 3 + c] = P[c] + Rr[c] * o - anchor[c]; }
+      if (i) { const a = (i - 1) * 2; idx.push(a, a + 1, a + 2, a + 1, a + 3, a + 2); }
+    }
+    let m = d.trkMesh[side];
+    if (!m) { m = d.trkMesh[side] = new THREE.Mesh(new THREE.BufferGeometry(), trackMat); m.frustumCulled = false; m.renderOrder = 2; d.tracks.add(m); }
+    m.geometry.dispose(); m.geometry = new THREE.BufferGeometry();
+    m.geometry.setAttribute('position', new THREE.BufferAttribute(pos, 3)); m.geometry.setIndex(idx);
+    m.position.set(anchor[0], anchor[1], anchor[2]);
+  }
+}
+for (const [n, v] of DRIVE_SPEEDS) { const o = document.createElement('option'); o.value = v; o.textContent = n; $('drSpeed').appendChild(o); }
+$('drSpeed').value = '2';
+$('drSpeed').onchange = (e) => { if (drive) drive.max = +e.target.value; e.target.blur(); };
+$('drExit').onclick = () => exitDrive(false);
+$('drWalk').onclick = () => { if (!drive) return; const d = drive; exitDrive(true); enterWalk(d.lat / DEG_, d.lon / DEG_, d.p.name, d.body); walk.heading = d.heading; walk.lat += Math.cos(d.heading + Math.PI / 2) * 3e-3 / d.body.def.radius; };
 
 // ---------------------------------------------------------------- free flight (WASD / arrows + mouse)
 const FLY_KEYS = new Set(['KeyX', 'KeyW', 'KeyA', 'KeyS', 'KeyD', 'KeyQ', 'KeyE', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'ShiftLeft', 'ShiftRight', 'PageUp', 'PageDown']);
@@ -3211,7 +3533,7 @@ function updateCosmos() {
 const SCALES = [['Układ Słoneczny', 60 * AU, null], ['Sąsiedztwo Słońca', 35 * TLY, null], ['Droga Mleczna', 1.9e5 * TLY, 'gal'], ['Grupa Lokalna', 9e6 * TLY, null], ['Laniakea', 1.6e9 * TLY, null], ['Obserwowalny Wszechświat', 1.7e11 * TLY, null]];
 function zoomToScale(i) {
   const [name, d, view] = SCALES[i];
-  if (walk) exitWalk();
+  if (walk) exitWalk(); if (drive) exitDrive(true);
   if (free) exitFree(true);
   const sun = sim.bodies.find((b) => b.id === 'sun') || sim.bodies.find((b) => b.star);
   transition = null; // a running focus fly-in would override the zoom
@@ -3307,7 +3629,7 @@ function autoCruise(d) { // about 14 s of flight, rounded to 1, 2 or 5 times a p
 }
 function startTrip(id) {
   const t = tripFind(id); if (!t) return;
-  if (walk) exitWalk();
+  if (walk) exitWalk(); if (drive) exitDrive(true);
   if (!free) enterFree();
   if (!free) return;
   materialize(t);
@@ -3416,7 +3738,7 @@ function stepLookBack(dt) { // after reaching the edge of the universe, turn aro
 function lockOn(id) {
   const t = tripFind(id); if (!t) return;
   lockT = t;
-  if (walk) exitWalk();
+  if (walk) exitWalk(); if (drive) exitDrive(true);
   if (!free) enterFree();
   if (free) lookBackAt = tripPos(t);
   toast(`Namierzono: ${t.name}, ${fmtDist(tripDistFrom(t))}`);
@@ -3997,7 +4319,7 @@ function heightKmAt(v, u, w) { // the same bilinear sampling as the vertex shade
   const fx = u * c.w - 0.5, fy = w * c.h - 0.5, ix = Math.floor(fx), iy = Math.floor(fy), tx = fx - ix, ty = fy - iy;
   const at = (x, y) => c.data[Math.max(0, Math.min(c.h - 1, y)) * c.w + ((x % c.w) + c.w) % c.w];
   const a = at(ix, iy) * (1 - tx) + at(ix + 1, iy) * tx, b = at(ix, iy + 1) * (1 - tx) + at(ix + 1, iy + 1) * tx;
-  return tr.lo + (a * (1 - ty) + b * ty) * (tr.hi - tr.lo);
+  return tr.lo + (a * (1 - ty) + b * ty) / 65535 * (tr.hi - tr.lo);
 }
 // surface point (km, mesh frame) and ground normal under latitude/longitude (degrees, east positive)
 function surfaceLocal(host, latD, lonD) {
@@ -4034,7 +4356,9 @@ function placeOnSurface(b, p) {
     [sim.px[i], sim.py[i], sim.pz[i]] = sim.pos(e.index); [sim.vx[i], sim.vy[i], sim.vz[i]] = sim.vel(e.index); b.surf = null; return;
   }
   b.hidden = false;
-  const L = surfaceLocal(host, at.lat, at.lon), A = hostAxes(host, simTime), A2 = hostAxes(host, simTime + 60000);
+  const TT = terrainOf(host); // close to the planet the craft stand on the detailed terrain instead of the globe mesh
+  const gp = b.vis?.mesh?.userData?.ground; if (gp) gp.visible = !TT;
+  const L = TT ? terrainSurfaceLocal(TT, at.lat, at.lon) : surfaceLocal(host, at.lat, at.lon), A = hostAxes(host, simTime), A2 = hostAxes(host, simTime + 60000);
   const rel = mapAxes(A, L.p), rel2 = mapAxes(A2, L.p);
   [sim.px[i], sim.py[i], sim.pz[i]] = add(sim.pos(host.index), rel);
   [sim.vx[i], sim.vy[i], sim.vz[i]] = add(sim.vel(host.index), scale(sub(rel2, rel), 1 / 60));
@@ -4231,7 +4555,7 @@ function updateProbePaths() {
       L.frustumCulled = false; scene.add(L); probeLines.set(b.id, L); L.userData.t = -Infinity;
     }
     if (!L) continue;
-    const show = S.probePaths && b.track && !b.hidden && sun && styleOf(b).orbit !== false;
+    const show = S.probePaths && daySky < 0.4 && b.track && !b.hidden && sun && styleOf(b).orbit !== false;
     L.visible = !!show;
     if (!show) continue;
     if (rebuild || L.userData.t === -Infinity) {
@@ -4294,7 +4618,7 @@ function updateBelts() {
   const sun = bodyById('sun');
   const days = (simTime - Date.UTC(2000, 0, 1, 12)) / 86400000;
   for (const [k, p] of Object.entries(belts)) {
-    p.visible = !!sun && (k === 'kuiper' ? S.kuiper : S.belt) && len(sub(camAbsKm, sim.pos(sun.index))) < 3e12; // unresolved beyond a few light-months
+    p.visible = !!sun && (k === 'kuiper' ? S.kuiper : S.belt) && daySky < 0.4 && len(sub(camAbsKm, sim.pos(sun.index))) < 3e12; // unresolved beyond a few light-months
     if (!p.visible) continue;
     toThree(sub(sim.pos(sun.index), origin), p.position);
     p.material.uniforms.uDays.value = days;

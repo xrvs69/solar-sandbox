@@ -425,6 +425,13 @@ body.flying #placeChip { top: calc(var(--tb-h) + 74px); }
 
 #walkHud { display: none; left: 50%; top: calc(var(--tb-h) + 12px); transform: translateX(-50%); padding: 10px 14px; z-index: 25; flex-direction: column; gap: 6px; font-size: 12px; width: min(560px, calc(100% - 40px)); pointer-events: auto; }
 body.walking #walkHud { display: flex; }
+#driveHud { display: none; left: 50%; top: calc(var(--tb-h) + 12px); transform: translateX(-50%); padding: 10px 14px; z-index: 25; flex-direction: column; gap: 6px; font-size: 12px; width: min(560px, calc(100% - 40px)); pointer-events: auto; }
+body.driving #driveHud { display: flex; }
+body.driving #left, body.driving #right { opacity: .25; pointer-events: none; }
+#driveHud .wh-top { display: flex; align-items: center; gap: 10px; } #driveHud .wh-top b { color: var(--accent); } #driveHud .wh-top .dim { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#driveHud .wh-top button { height: 26px; padding: 0 10px; font-size: 12px; }
+#driveHud .wh-row { display: flex; gap: 8px; align-items: center; font-variant-numeric: tabular-nums; } #driveHud .wh-row select { flex: 1; }
+.drive-btn { width: 100%; margin: 6px 0 4px; height: 30px; }
 body.walking #left, body.walking #right { opacity: .25; pointer-events: none; }
 #walkHud .wh-top { display: flex; align-items: center; gap: 10px; } #walkHud .wh-top b { color: var(--accent); } #walkHud .wh-top .dim { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #walkHud .wh-top button { height: 26px; padding: 0 10px; font-size: 12px; }

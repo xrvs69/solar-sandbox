@@ -1,0 +1,27 @@
+Planet surfaces (textures/surf/): sources and processing
+
+All source products are NASA / USGS Astrogeology releases and are in the public domain (US Government works).
+They were downloaded from the USGS Astrogeology mosaic archive (astrogeology.usgs.gov, mirrored at
+asc-pds-services.s3.us-west-2.amazonaws.com/mosaic/) and converted by tools/planet-data/build.py.
+
+Moon
+  elevation: LRO LOLA DEM 128 ppd v04 (NASA LRO LOLA team; Lunar_LRO_LOLA_DEM_Global_128ppd_v04)
+  colour:    Clementine UVVIS 750 nm global mosaic 118 m v2.1 (NASA / DoD Clementine; USGS)
+Mercury
+  elevation: MESSENGER USGS global DEM 665 m v2 (NASA / JHUAPL / Carnegie Institution; USGS)
+  colour:    MESSENGER MDIS basemap LOI mosaic 256 ppd, tinted with a third of the MDIS enhanced colour (MD3Color 665 m)
+Venus
+  elevation: Magellan global topography 4641 m v02 (NASA / JPL Magellan)
+  colour:    Magellan C3-MDIR radar mosaic 2025 m, gaps filled from the C3-MDIR colorized mosaic; radar brightness is shown
+             as a variation of a dark basalt grey-brown, as in the Venera lander images (radar backscatter is not colour)
+  classes:   Magellan microwave emissivity 4641 m (high-altitude low-emissivity "snow")
+Mars
+  elevation: MGS MOLA global DEM 463 m (NASA / GSFC MOLA team; USGS)
+  colour:    Viking colorized global mosaic 925 m (NASA / JPL Viking; USGS), blue reduced toward rover-calibrated colour
+  classes:   MGS TES albedo 7.41 km (dust mantle, dark sand)
+
+Changes: resampled to 8192 x 4096 colour, 4096 x 2048 normal maps and 4096 x 2048 (Mars, Mercury, Moon at
+up to 8192 x 4096) 16-bit elevation stored in the app's .dem format (SSDEM1, zlib-compressed predictor residuals).
+The surface class maps (*_aux.png) are derived from these products. Detail finer than the source resolution
+(roughly below 0.5-5 km) is generated procedurally at run time and is not real data; it follows the measured
+crater size-frequency and roughness statistics of each body, steered by the class maps.

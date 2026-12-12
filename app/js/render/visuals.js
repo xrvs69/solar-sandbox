@@ -36,18 +36,36 @@ export { SPHERE_HI };
 function heightTex(url) {
   const key = url + '|h';
   if (texCache.has(key)) return texCache.get(key);
-  const t = loader.load(url, (tex) => { // CPU copy for the camera's ground clearance
-    const img = tex.image, w = img.width, h = img.height;
-    const cv = document.createElement('canvas'); cv.width = w; cv.height = h;
-    const g = cv.getContext('2d', { willReadFrequently: true }); g.drawImage(img, 0, 0);
-    const d = g.getImageData(0, 0, w, h).data, out = new Float32Array(w * h);
-    for (let k = 0; k < w * h; k++) out[k] = (d[k * 4] * 256 + d[k * 4 + 1]) / 65535;
-    tex.userData.cpu = { w, h, data: out };
-  });
+  let t;
+  if (/\.dem$/.test(url)) { // real altimetry (16-bit, decoded in a worker); texels hold the low byte in R, the high byte in G
+    t = new THREE.DataTexture(new Uint8Array(2), 1, 1, THREE.RGFormat, THREE.UnsignedByteType);
+    t.userData.le = true;
+    const w = new Worker(new URL('./dem-worker.js', import.meta.url), { type: 'module' });
+    w.onmessage = (e) => {
+      w.terminate();
+      const m = e.data;
+      if (!m.ok) { console.error('elevation map', url, m.error); return; }
+      t.image = { data: new Uint8Array(m.data.buffer), width: m.w, height: m.h };
+      t.needsUpdate = true;
+      t.userData.cpu = { w: m.w, h: m.h, data: m.data, lo: m.lo, step: m.step };
+      for (const f of t.userData.onCpu || []) f(t);
+    };
+    w.postMessage({ url: new URL(url, location.href).href });
+  } else {
+    t = loader.load(url, (tex) => { // CPU copy for the camera's ground clearance
+      const img = tex.image, w = img.width, h = img.height;
+      const cv = document.createElement('canvas'); cv.width = w; cv.height = h;
+      const g = cv.getContext('2d', { willReadFrequently: true }); g.drawImage(img, 0, 0);
+      const d = g.getImageData(0, 0, w, h).data, out = new Uint16Array(w * h);
+      for (let k = 0; k < w * h; k++) out[k] = d[k * 4] * 256 + d[k * 4 + 1];
+      tex.userData.cpu = { w, h, data: out };
+    });
+  }
   t.flipY = false; t.generateMipmaps = false; t.minFilter = t.magFilter = THREE.NearestFilter;
   texCache.set(key, t);
   return t;
 }
+export { heightTex };
 const SPHERE_ATM = new THREE.SphereGeometry(1, 96, 48);
 
 // --- seeded RNG / procedural texture ---------------------------------------
@@ -238,7 +256,7 @@ export function buildVisual(b, quality) {
     // crater density: old airless surfaces are saturated, young or atmospheric ones are not
     v.u.uCrater.value = { earth: 0, venus: 0.05, titan: 0.05, io: 0, europa: 0.15, enceladus: 0.4, triton: 0.15, pluto: 0.5, mars: 0.6 }[def.id] ?? (def.atmosphere ? 0.1 : 1);
     v.map = map;
-    if (tr) { v.u.uHeight.value.set(tr.lo, tr.hi, 0); v.terrain = tr; v.heightTex = v.u.uHeightTex.value; }
+    if (tr) { v.u.uHeight.value.set(tr.lo, tr.hi, 0); v.terrain = tr; v.heightTex = v.u.uHeightTex.value; v.u.uHeightLE.value = v.heightTex.userData.le ? 1 : 0; }
     v.mesh = new THREE.Mesh(SPHERE_HI, mat);
     // small bodies are not rounded by their own gravity: give them a real irregular shape
     const frag = b.gen > 0 || /^frag/.test(b.id);
@@ -372,7 +390,7 @@ export function terrainHeightAt(v, lx, ly, lz) {
     const yy = Math.max(0, Math.min(cpu.h - 1, y + dy)), xx = (x + dx + cpu.w) % cpu.w;
     m = Math.max(m, cpu.data[yy * cpu.w + xx]);
   }
-  return v.terrain.lo + m * (v.terrain.hi - v.terrain.lo);
+  return v.terrain.lo + m / 65535 * (v.terrain.hi - v.terrain.lo);
 }
 
 // ---------------------------------------------------------------- pulsar beams and quasar jets
