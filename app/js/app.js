@@ -49,7 +49,8 @@ import { setExoRenderer, pumpExo, starSurface } from './render/exo.js';
 import { buildCosmos, COSMIC, cosmicPos, scaleName } from './render/cosmos.js';
 import { SYSTEMS, HOME, LY_KM as TLY, PC_KM } from './travel.js';
 import { trackSun, PROBES, ROVERS, probeById, probeRel, probePath, parseTraverse, setLiveState, solOf, buildProbeModel } from './probes.js';
-import { SMALL, smallById, smallPos, buildCometFx, buildBelt } from './smallbodies.js';
+import { SMALL, smallById, smallPos, buildCometFx, buildBelt, beltData } from './smallbodies.js';
+import { Swarm, swarmSupported, MAXA as SW_MAXA, GM_UNIT as SW_GM } from './swarm.js';
 hydrateIcons();
 
 const $ = (id) => document.getElementById(id);
@@ -139,6 +140,8 @@ window.addEventListener('resize', resize); resize();
 // ================================================================ state
 const sim = new Simulation();
 const debris = new Debris(24000);
+let belts = {}, swarmsOn = false; // particle belts (set up near the end of this file)
+const swState = { host: null, day: null, last: null }; // the swarms' host body, their clock (days since J2000), last host state
 let simTime = Date.now();
 let paused = false, direction = 1;
 let warp = 3600; // s per s
@@ -150,7 +153,7 @@ function saveSettings() { savePref('solar.settings', SET); }
 const styleOf = (b) => b.style || (b.style = {});
 const orbitColorOf = (b) => SET.lineMode === 'single' ? SET.lineColor : (styleOf(b).orbitColor || b.color || '#888');
 const trailColorOf = (b) => SET.lineMode === 'single' ? SET.lineColor : (styleOf(b).trailColor || styleOf(b).orbitColor || b.color || '#888');
-const S = { tiles: true, belt: true, kuiper: true, smallOrbits: false, probePaths: true, relief: 2, orbits: true, trails: true, labels: true, grid: false, collisions: true, tidal: true, bloom: true, flare: true, atmo: true, shadows: true, predict: true, hz: false, hill: false, vectors: false, ruler: true };
+const S = { tiles: true, belt: true, kuiper: true, oort: true, smallOrbits: false, probePaths: true, relief: 2, orbits: true, trails: true, labels: true, grid: false, collisions: true, tidal: true, bloom: true, flare: true, atmo: true, shadows: true, predict: true, hz: false, hill: false, vectors: false, ruler: true };
 let focus = null;
 let addedCount = 0;
 let pendingEvents = [];
@@ -214,7 +217,7 @@ function rebuildAll() { for (const b of sim.bodies) rebuildVisual(b); }
 // ================================================================ setup / snapshots / undo
 function resetToDate(date, keepCam = false) {
   for (const b of sim.bodies) detachVisual(b);
-  debris.clear();
+  debris.clear(); resetSwarms();
   const { states } = initialStates(date);
   sim.setBodies([...states.map((s) => makeBody(s.def, s.pos, s.vel)), ...smallBodies(), ...probeBodies()]);
   simTime = date.getTime();
@@ -243,7 +246,7 @@ function serialize() {
 }
 function restore(st, keepCam = true) {
   for (const b of sim.bodies) detachVisual(b);
-  debris.clear();
+  debris.clear(); resetSwarms();
   const list = st.bodies.map((o) => {
     const def = o.defId ? BODIES.find((d) => d.id === o.defId) : o.def;
     return makeBody(def, o.pos, o.vel, { id: o.id, name: o.name, GM: o.GM, radius: o.radius, color: o.color, star: o.star, blackHole: o.blackHole, heat: o.heat || 0, gen: o.gen || 0, style: o.style ? { ...o.style } : undefined, track: o.track || null });
@@ -1659,7 +1662,7 @@ $('myScenFile').onchange = async (e) => {
 renderMyScen();
 
 // view options
-const OPT = { optTiles: 'tiles', optBelt: 'belt', optKuiper: 'kuiper', optSmallOrbits: 'smallOrbits', optProbePaths: 'probePaths', optOrbits: 'orbits', optTrails: 'trails', optLabels: 'labels', optGrid: 'grid', optColl: 'collisions', optTidal: 'tidal', optBloom: 'bloom', optFlare: 'flare', optAtmo: 'atmo', optShadows: 'shadows', optPredict: 'predict', optHZ: 'hz', optHill: 'hill', optVectors: 'vectors', optRuler: 'ruler' };
+const OPT = { optTiles: 'tiles', optBelt: 'belt', optKuiper: 'kuiper', optOort: 'oort', optSmallOrbits: 'smallOrbits', optProbePaths: 'probePaths', optOrbits: 'orbits', optTrails: 'trails', optLabels: 'labels', optGrid: 'grid', optColl: 'collisions', optTidal: 'tidal', optBloom: 'bloom', optFlare: 'flare', optAtmo: 'atmo', optShadows: 'shadows', optPredict: 'predict', optHZ: 'hz', optHill: 'hill', optVectors: 'vectors', optRuler: 'ruler' };
 for (const [id, key] of Object.entries(OPT)) $(id).onchange = (e) => { S[key] = e.target.checked; applyOpts(); };
 function applyOpts() {
   saveView();
@@ -2479,10 +2482,11 @@ function syncFastMode() {
   if (!want) { if (fastOn) { sim.setKepler([]); fastOn = false; } return; }
   if (fastOn && frame - fastFrame < 30 && sim.n === fastN) return;
   computePrimaries();
-  const pairs = [];
+  const pairs = [], intr = fastIntruders();
   for (const b of sim.bodies) {
     const p = b.primary;
     if (!p || b.track || p.track || b.star || !sim.bodies.includes(p)) continue;
+    if (intr.length && perturbedBy(b, p, intr)) continue; // a black hole or star passing by: integrate it for real
     // around the central star only small bodies (asteroids, comets, dwarf planets: they barely pull on anything) ride on Kepler orbits; the planets stay N-body
     if (!p.primary && !p.def?.sysId && sim.gm[b.index] > 1000) continue;
     const i = b.index, j = p.index, mu = sim.gm[i] + sim.gm[j];
@@ -2493,6 +2497,33 @@ function syncFastMode() {
     pairs.push([i, j]);
   }
   sim.setKepler(pairs); fastOn = true; fastFrame = frame; fastN = sim.n;
+}
+
+// Intruders that can upset Kepler orbits in fast mode: black holes, stars that are not part of a catalog system, and heavy or
+// unbound bodies that came from outside (a rogue planet). Each comes with how far it can move before the next re-check.
+function fastIntruders() {
+  const root = sim.bodies.find((b) => !b.primary && !b.track);
+  if (!root) return [];
+  const R = root.index, GR = sim.gm[R], out = [];
+  const horizon = (jumpGoal ? Math.min(jumpGoal.remaining, 86400 * 30) : Math.abs(warp) * 0.6); // sim seconds until the next re-check
+  for (const k of sim.bodies) {
+    const i = k.index;
+    if (k === root || k.track || sim.ghost[i] || k.def?.sysId) continue;
+    const gm = sim.gm[i], r = sub(sim.pos(i), sim.pos(R)), v = sub(sim.vel(i), sim.vel(R));
+    const unbound = dot(v, v) / 2 - (GR + gm) / len(r) >= 0;
+    if (k.blackHole || k.star || gm > 0.01 * GR || (unbound && gm > 1e-7 * GR)) out.push({ k, i, gm, reach: len(v) * horizon });
+  }
+  return out;
+}
+// tide of the intruders on b's orbit around p, relative to p's own pull, with each intruder moved as close as it can get
+function perturbedBy(b, p, intr) {
+  const i = b.index, j = p.index, r = sub(sim.pos(i), sim.pos(j)), R = len(r), own = sim.gm[j] / (R * R);
+  for (const q of intr) {
+    if (q.i === i || q.i === j) continue;
+    const d = Math.max(len(sub(sim.pos(q.i), sim.pos(j))) - q.reach, R * 1.5);
+    if (q.gm * ((1 / (d - R) ** 2) - 1 / (d * d)) > 1e-4 * own) return true;
+  }
+  return false;
 }
 
 // ================================================================ main loop
@@ -2506,6 +2537,7 @@ function loop(now) {
   if (fms > 21) physBudget = Math.max(3, physBudget * 0.85); else if (fms < 18) physBudget = Math.min(12, physBudget + 0.25);
   let advanced = 0;
   try {
+    const swPre = swarmPre();
     if (jumpGoal) {
       syncFastMode();
       const did = sim.advance(jumpGoal.sign * jumpGoal.remaining, 45);
@@ -2519,6 +2551,7 @@ function loop(now) {
       debris.advance(sim, advanced);
       simTime += advanced * 1000;
     }
+    swarmPost(swPre);
     feedCaptured(advanced);
     updateProbes();
     applyObjDrag();
@@ -2568,7 +2601,7 @@ applyOpts();
 updateUndoButtons();
 initHD();
 $('driveBtn').onclick = () => { if (focus?.def?.probe) enterDrive(focus.def.probe); };
-window.__solar = { renderer, get drive() { return drive; }, enterDrive: (...a) => enterDrive(...a), exitDrive: () => exitDrive(false), enterWalk: (la, lo, id) => enterWalk(la, lo, '', bodyById(id)), latLonAt: (x, y, id) => latLonAt(x, y, bodyById(id)), get terrQ() { return terrQ; }, camPos: () => camera.position.toArray(), get terrains() { return terrains; }, focusNow: (id, d) => { const b = sim.bodies.find((x) => x.id === id); focus = b; transition = null; cam.dist = cam.distT = d || b.radius * 4; buildInfo(); }, sim, scene, get focus() { return focus; }, setFocus, cam, setWarp, togglePause, resetToDate, S, api, undo, redo, debris, composer, jump, get selection() { return selection; }, get pred() { return predShown; }, trip: { start: (id) => startTrip(id), get state() { return trip; }, lock: (id) => lockOn(id), scale: (i) => zoomToScale(i), get cosmos() { return cosmos; }, materialize: (id) => materialize(tripFind(id)) }, spawnCatalog: (id, rel) => { const b = spawnPreset(CATALOG.find((c) => c.id === id), rel || [0, 0, 0], [0, 0, 0]); afterStructureChange(); return b.id; }, get free() { return free; }, get walk() { return walk; }, walkSet: (o) => { if (walk) Object.assign(walk, o); }, get ground() { return ground; }, shipView: (x, y, z, rx, ry) => { shipGroup.position.set(x, y, z); if (free?.ship) { free.ship.fixView = [x, y, z, rx, ry]; } } };
+window.__solar = { renderer, get belts() { return belts; }, spawnPresetAt: (id, rel, vel, refId) => { const b = spawnPreset(PRESETS.find((p) => p.id === id), rel, vel, bodyById(refId || 'sun')); afterStructureChange(); return b.id; }, get drive() { return drive; }, enterDrive: (...a) => enterDrive(...a), exitDrive: () => exitDrive(false), enterWalk: (la, lo, id) => enterWalk(la, lo, '', bodyById(id)), latLonAt: (x, y, id) => latLonAt(x, y, bodyById(id)), get terrQ() { return terrQ; }, camPos: () => camera.position.toArray(), get terrains() { return terrains; }, focusNow: (id, d) => { const b = sim.bodies.find((x) => x.id === id); focus = b; transition = null; cam.dist = cam.distT = d || b.radius * 4; buildInfo(); }, sim, scene, get focus() { return focus; }, setFocus, cam, setWarp, togglePause, resetToDate, S, api, undo, redo, debris, composer, jump, get selection() { return selection; }, get pred() { return predShown; }, trip: { start: (id) => startTrip(id), get state() { return trip; }, lock: (id) => lockOn(id), scale: (i) => zoomToScale(i), get cosmos() { return cosmos; }, materialize: (id) => materialize(tripFind(id)) }, spawnCatalog: (id, rel) => { const b = spawnPreset(CATALOG.find((c) => c.id === id), rel || [0, 0, 0], [0, 0, 0]); afterStructureChange(); return b.id; }, get free() { return free; }, get walk() { return walk; }, walkSet: (o) => { if (walk) Object.assign(walk, o); }, get ground() { return ground; }, shipView: (x, y, z, rx, ry) => { shipGroup.position.set(x, y, z); if (free?.ship) { free.ship.fixView = [x, y, z, rx, ry]; } } };
 // pre-compile the shaders used by collision fragments and flashes so the first impact does not hitch
 try {
   const warm = buildVisual({ id: 'frag_warm', gen: 1, radius: 1, color: '#c98a5a', GM: 1, def: { type: 'custom', procedural: { base: '#6b4a34', light: '#d8a070', dark: '#2a1a12', craters: 0.4 } } }, quality);
@@ -4628,17 +4661,110 @@ function updateCometFx(b, v) {
   const cd = camera.position.distanceTo(v.group.position);
   coma.material.opacity = Math.min(1, 0.15 + act) * THREE.MathUtils.smoothstep(cd, cs * 0.04, cs * 0.5);
 }
-const belts = { main: buildBelt('main', 9000), trojan: buildBelt('trojan', 2600), kuiper: buildBelt('kuiper', 14000) };
-for (const p of Object.values(belts)) scene.add(p);
+// ================================================================ belts and clouds of small particles
+// With WebGL2 float render targets every belt is a GPU swarm (swarm.js): Kepler orbits while nothing disturbs them,
+// direct integration under black holes, stars and passing planets when something does. Without them: fixed Kepler orbits.
+const BELTS = { main: [9000, 0.75, 0.45, 4.6], trojan: [2600, 0.75, 0.45, 5.6], kuiper: [14000, 2.0, 0.45, 210], oort: [24000, 1.3, 0.3, 1.0e5] }; // count, alpha, dim, outer edge (AU)
+swarmsOn = swarmSupported(renderer);
+for (const [k, [n, alpha, dim, rMax]] of Object.entries(BELTS)) {
+  belts[k] = swarmsOn ? new Swarm(renderer, { ...beltData(k, n), alpha, dim, rMax }) : { points: buildBelt(k, n) };
+  scene.add(belts[k].points);
+}
+const simDay = () => (simTime - Date.UTC(2000, 0, 1, 12)) / 86400000;
+function resetSwarms() {
+  if (!swarmsOn) return;
+  for (const w of Object.values(belts)) w.reset();
+  swState.host = null; swState.day = null; swState.last = null;
+}
+// The attractors for this frame, positions taken before the physics step: every massive body bound to the host with less
+// than 1% of its mass (planets) pulls only within a few Hill radii (the undisturbed belts already are their equilibrium
+// orbits); everything else (stars, black holes, unbound or heavy bodies) pulls everywhere, ranked by its tide on the host.
+function swarmPre() {
+  if (!swarmsOn) return null;
+  let host = swState.host;
+  if (!host || !sim.bodies.includes(host)) {
+    const sun = bodyById('sun');
+    if (sun && !swState.last) host = sun;
+    else if (swState.last) { // the host is gone (swallowed, merged): hand the swarms to whatever pulls hardest where it was
+      let best = null, bs = 0;
+      for (const b of sim.bodies) { if (b.track) continue; const s = sim.gm[b.index] / Math.max(1, len(sub(sim.pos(b.index), swState.last.pos))) ** 2; if (s > bs) { bs = s; best = b; } }
+      host = best;
+    } else host = null;
+    if (!host) return null;
+    if (swState.last && swState.day !== null && host !== swState.host) {
+      const L = swState.last, k = 86400 / AU;
+      const shift = scale(sub(L.pos, sim.pos(host.index)), 1 / AU), shiftV = scale(sub(L.vel, sim.vel(host.index)), k);
+      const at = swarmAttractors(host), d = swState.day;
+      for (const w of Object.values(belts)) w.step(d, d, sim.gm[host.index] / SW_GM, at.map((a) => ({ ...a, p0: a.p1 })), { force: true, shift, shiftV, gmHost0: L.gm / SW_GM });
+    }
+    swState.host = host;
+  }
+  const h = host.index, HP = sim.pos(h);
+  return { host, list: swarmPick(host).map((b) => ({ b, p0: scale(sub(sim.pos(b.index), HP), 1 / AU) })) };
+}
+function swarmPick(host) {
+  const h = host.index, GMH = sim.gm[h], HP = sim.pos(h), HV = sim.vel(h), loc = [], glob = [];
+  for (const b of sim.bodies) {
+    const i = b.index;
+    if (i === h || b.track || sim.ghost[i]) continue;
+    const gm = sim.gm[i];
+    if (!(gm > GMH * 1e-9)) continue;
+    const r = sub(sim.pos(i), HP), D = len(r), v = sub(sim.vel(i), HV);
+    if (gm < 0.01 * GMH && !b.star && !b.blackHole && dot(v, v) / 2 - (GMH + gm) / D < 0) loc.push([b, gm, D]);
+    else glob.push([b, gm / (D * D * D), D]);
+  }
+  loc.sort((a, b) => b[1] - a[1]);
+  const L = loc.slice(0, 8);
+  // a moon inside a planet's Hill sphere moves with the planet: it is not an intruder even when it is unbound from the host
+  const moon = ([b, , D]) => !b.star && !b.blackHole && sim.gm[b.index] < 0.01 * GMH && L.some(([p, gm, Dp]) => gm > sim.gm[b.index] && len(sub(sim.pos(b.index), sim.pos(p.index))) < Dp * Math.cbrt(gm / (3 * GMH)) && D > 0);
+  const G = glob.filter((x) => !moon(x)).sort((a, b) => b[1] - a[1]);
+  return [...G.slice(0, SW_MAXA - L.length), ...L].map((x) => x[0]);
+}
+function swarmAttractors(host, pre) {
+  const h = host.index, GMH = sim.gm[h], HP = sim.pos(h), out = [];
+  for (const { b, p0 } of pre?.list || swarmPick(host).map((b) => ({ b, p0: null }))) {
+    if (!sim.bodies.includes(b)) continue;
+    const i = b.index, gm = sim.gm[i], p1 = scale(sub(sim.pos(i), HP), 1 / AU);
+    const D = len(p1);
+    const local = gm < 0.01 * GMH && !b.star && !b.blackHole && !swGlobal(b, host);
+    const cap = (b.blackHole ? Math.max(sim.rad[i] * 2, b.capR || 0) : sim.rad[i]) / AU;
+    out.push({ p0: p0 || p1, p1, gm: gm / SW_GM, cap, hill: local ? D * Math.cbrt(gm / (3 * GMH)) : 0 });
+  }
+  return out;
+}
+function swGlobal(b, host) {
+  const i = b.index, h = host.index, D = len(sub(sim.pos(i), sim.pos(h))), v = sub(sim.vel(i), sim.vel(h));
+  return dot(v, v) / 2 - (sim.gm[h] + sim.gm[i]) / D >= 0;
+}
+function swarmPost(pre) {
+  if (!pre || !sim.bodies.includes(pre.host)) return;
+  const host = pre.host, h = host.index, day = simDay();
+  const at = swarmAttractors(host, pre);
+  if (swState.day === null) swState.day = day;
+  const fresh = Object.values(belts).some((w) => w.fresh);
+  if (day !== swState.day || fresh) {
+    const gmH = sim.gm[h] / SW_GM, maxSub = physBudget < 6 ? 32 : 64;
+    for (const [k, w] of Object.entries(belts)) {
+      // a belt is "disturbed" (and stays visible from farther away) once a global attractor's tide reaches its edge
+      if (!w.disturbed) for (const a of at) if (!a.hill) { const D = len(a.p1), R = w.rMax; if (D <= R * 1.05 || a.gm * (1 / (D - R) ** 2 - 1 / (D * D)) > 1e-3 * gmH / (R * R)) { w.disturbed = true; break; } }
+      void k;
+      w.step(swState.day, day, gmH, at, { maxSub });
+    }
+    swState.day = day;
+  }
+  swState.last = { pos: sim.pos(h), vel: sim.vel(h), gm: sim.gm[h] };
+}
 function updateBelts() {
-  const sun = bodyById('sun');
-  const days = (simTime - Date.UTC(2000, 0, 1, 12)) / 86400000;
-  for (const [k, p] of Object.entries(belts)) {
-    p.visible = !!sun && (k === 'kuiper' ? S.kuiper : S.belt) && daySky < 0.4 && len(sub(camAbsKm, sim.pos(sun.index))) < 3e12; // unresolved beyond a few light-months
+  const host = swarmsOn ? swState.host : bodyById('sun');
+  for (const [k, w] of Object.entries(belts)) {
+    const p = w.points, on = k === 'kuiper' ? S.kuiper : k === 'oort' ? S.oort : S.belt;
+    const reach = k === 'oort' ? 4e14 : w.disturbed ? 3e13 : 3e12; // unresolved beyond a few light-months (the Oort cloud: a few light-years)
+    p.visible = !!host && sim.bodies.includes(host) && on && daySky < 0.4 && len(sub(camAbsKm, sim.pos(host.index))) < reach;
     if (!p.visible) continue;
-    toThree(sub(sim.pos(sun.index), origin), p.position);
-    p.material.uniforms.uDays.value = days;
-    p.material.uniforms.uPx.value = renderer.getPixelRatio();
+    toThree(sub(sim.pos(host.index), origin), p.position);
+    const u = p.material.uniforms;
+    if (u.uDays) u.uDays.value = simDay();
+    u.uPx.value = renderer.getPixelRatio();
   }
 }
 restoreView();
