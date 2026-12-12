@@ -198,10 +198,18 @@ echo   [3] Instaluje zaleznosci przez npm - kilka minut, pobiera okolo 150 MB...
 call npm install --no-audit --no-fund
 if errorlevel 1 goto npmfail
 echo   [4] Buduje aplikacje - kilka minut...
+if exist "%BUILDDIR%\dist" rmdir /s /q "%BUILDDIR%\dist" >nul 2>&1
 call npm run pack:win
-if errorlevel 1 goto buildfail
-cd /d "%~dp0"
+if exist "%BUILDDIR%\dist\Solar Sandbox-win32-x64\Solar Sandbox.exe" goto built
+rem electron-packager 18 konczy sie po cichu bez efektu na Node.js 25 i nowszych
+rem - jego extract-zip/yauzl 2 nie dziala; wersja 20 dziala, wymaga Node 22.12+
+echo.
+echo       Ta wersja Node.js nie wspolpracuje ze starym electron-packager.
+echo       Probuje nowszego electron-packager 20 - pobierze sie automatycznie...
+call npx --yes @electron/packager@20.3.1 . "Solar Sandbox" --platform=win32 --arch=x64 --out=dist --overwrite --no-asar --icon=build/icon.ico "--ignore=^/dist" "--ignore=^/tools" "--ignore=^/build" "--ignore=^/node_modules" "--ignore=\.zip$" "--ignore=\.bat$"
 if not exist "%BUILDDIR%\dist\Solar Sandbox-win32-x64\Solar Sandbox.exe" goto buildfail
+:built
+cd /d "%~dp0"
 set "APPDIR=%BUILDDIR%\dist\Solar Sandbox-win32-x64"
 goto install
 
