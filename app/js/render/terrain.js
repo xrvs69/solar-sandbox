@@ -208,7 +208,7 @@ vec3 surfaceMaterials(vec3 base, vec4 cls, float slope, float elev, float lat, f
   float soil = tSmooth(0.15, 0.55, n2 * 0.5 + n3 * 0.6) * plains;
   ADD(plains * (1.0 - soil), tMat(vec3(0.95, 0.93, 0.9), 0.08, n1, n2) * (1.0 - 0.45 * crack)); // 1 platy basalt slabs
   ADD(soil * 1.1, tMat(vec3(0.72, 0.68, 0.64), 0.05, n1, n2));                         // 2 fine dark soil between slabs
-  h += plains * (1.0 - soil) * (0.05 * (1.0 - crack) + 0.03 * floor(n2 * 3.0 + 1.5) / 3.0); // stepped slab layers
+  h += plains * (1.0 - soil) * 0.06 * (1.0 - crack); // plates stand a few cm above the soil, broken along the cracks
   ADD(roughF * (1.0 - tess) * 1.1, tMat(vec3(1.0, 0.96, 0.92), 0.16, n1, n3));        // 3 rough (radar-bright) lava flows
   ADD(tess * 1.2, tMat(vec3(1.06, 1.03, 1.0), 0.12, n1, n3));                          // 4 tessera ridges
   ADD(tSmooth(0.25, 0.5, slope) * (1.0 - tess), tMat(vec3(0.85, 0.82, 0.8), 0.1, n1, n2)); // 5 volcano flanks / scarps
@@ -260,7 +260,7 @@ function terrainMaterial(body, color, aux, uniforms) {
       .replace('#include <common>', `#include <common>
 uniform sampler2D uAux; uniform sampler2D uDem; uniform vec3 uDemP; uniform float uR; uniform vec3 uSunB;
 uniform float uDetail; uniform float uShadowQ; uniform float uDirect; uniform vec3 uSky; uniform vec3 uHaze; uniform float uHazeK;
-uniform vec3 uLightFix; uniform float uLS; uniform float uTexelM; uniform float uNight; uniform mat3 uBodyToView;
+uniform vec3 uLightFix; uniform float uSkyDir; uniform float uLS; uniform float uTexelM; uniform float uNight; uniform mat3 uBodyToView;
 varying vec3 vLoc; varying vec3 vAbs; varying vec2 vInfo; varying vec3 vNB; varying float vSkirt;
 ${DETAIL_GLSL}
 ${MATERIALS_GLSL}
@@ -349,7 +349,7 @@ vec3 tDetailNormal(vec3 surfPos, vec3 n, float h) {
     reflectedLight.directDiffuse *= tShadow * uDirect * min(tLSf, 3.0) * uLightFix; reflectedLight.directSpecular *= tShadow * uDirect * uLightFix;
     // diffuse light from the sky (Mars dust, Venus clouds)
     float tDay = smoothstep(-0.12, 0.3, dot(tUp, uSunB));
-    reflectedLight.indirectDiffuse += diffuseColor.rgb * uSky * tDay * (0.55 + 0.45 * dot(normal, tUpV));
+    reflectedLight.indirectDiffuse += diffuseColor.rgb * uSky * tDay * (1.0 - uSkyDir + uSkyDir * dot(normal, tUpV));
     // the 740 K surface of Venus glows a dull red in the dark
     reflectedLight.indirectDiffuse += vec3(0.05, 0.008, 0.0) * uNight * (1.0 - tDay);
   }`)
@@ -382,7 +382,7 @@ export class PlanetTerrain {
       uAux: { value: this.aux }, uDem: { value: null }, uDemP: { value: new THREE.Vector3(0, 0.001, 1) }, uR: { value: this.R },
       uSunB: { value: new THREE.Vector3(1, 0, 0) }, uDetail: { value: 1 }, uShadowQ: { value: 22 }, uDirect: { value: 1 },
       uSky: { value: new THREE.Color(0, 0, 0) }, uHaze: { value: new THREE.Color(0, 0, 0) }, uHazeK: { value: 0 },
-      uLS: { value: 0 }, uLightFix: { value: new THREE.Color(1, 1, 1) }, uTexelM: { value: 2 * Math.PI * this.R * 1000 / 8192 }, uNight: { value: 0 }, uBodyToView: { value: new THREE.Matrix3() },
+      uLS: { value: 0 }, uLightFix: { value: new THREE.Color(1, 1, 1) }, uSkyDir: { value: 0.45 }, uTexelM: { value: 2 * Math.PI * this.R * 1000 / 8192 }, uNight: { value: 0 }, uBodyToView: { value: new THREE.Matrix3() },
     };
     this.material = terrainMaterial(body, this.color, this.aux, this.uniforms);
     const idx = [];
@@ -415,6 +415,14 @@ export class PlanetTerrain {
       const tex = new THREE.DataTexture(new Uint8Array(m.data.buffer), m.w, m.h, THREE.RGFormat, THREE.UnsignedByteType);
       tex.flipY = false; tex.minFilter = tex.magFilter = THREE.NearestFilter; tex.generateMipmaps = false; tex.needsUpdate = true;
       this.demTex = tex;
+      if (m.aux) { // exact class map (the image loader may lose colour where the alpha class is 0): rows flipped to the texture's v-up
+        const A = m.aux, fl = new Uint8Array(A.data.length), rw = A.w * 4;
+        for (let y = 0; y < A.h; y++) fl.set(A.data.subarray(y * rw, y * rw + rw), (A.h - 1 - y) * rw);
+        const at = new THREE.DataTexture(fl, A.w, A.h, THREE.RGBAFormat, THREE.UnsignedByteType);
+        at.wrapS = THREE.RepeatWrapping; at.colorSpace = THREE.NoColorSpace; at.magFilter = THREE.LinearFilter; at.minFilter = THREE.LinearMipmapLinearFilter;
+        at.generateMipmaps = true; at.needsUpdate = true;
+        this.aux.dispose(); this.aux = at; this.uniforms.uAux.value = at;
+      }
       this.uniforms.uDem.value = tex; this.uniforms.uDemP.value.set(m.lo, m.step, this.exag);
       this.state = 'ready';
       if (this.onReady) this.onReady(this);

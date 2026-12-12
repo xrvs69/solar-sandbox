@@ -2887,7 +2887,7 @@ function updateTerrains(dt) {
     if (sun) toThree(sub(sim.pos(sun.index), sim.pos(b.index)), _srs).normalize().applyQuaternion(_srqi);
     const U = T.uniforms, L = SURF_LIGHT[id];
     U.uSunB.value.copy(_srs); U.uDirect.value = L.direct; U.uSky.value.setRGB(...L.sky); U.uHaze.value.setRGB(...L.haze);
-    U.uHazeK.value = L.hazeK * Math.exp(-Math.max(0, alt) / (id === 'venus' ? 15 : 11)); U.uLS.value = L.ls; U.uNight.value = L.night;
+    U.uHazeK.value = L.hazeK * Math.exp(-Math.max(0, alt) / (id === 'venus' ? 15 : 11)); U.uLS.value = L.ls; U.uNight.value = L.night; U.uSkyDir.value = id === 'venus' ? 0.85 : 0.45; // Venus: all light comes down through the clouds, so slopes facing up are much brighter
     U.uShadowQ.value = SET.terrainShadows === false ? 0 : 24;
     // sunlight on the ground is nearly white (the Sun's light in this app is tinted for the look from space): neutralise it near the surface
     { const P = STAR_LIGHTS.find((x) => x.intensity > 0) || surfSun, w = 1 - THREE.MathUtils.smoothstep(alt, 30, R * 0.4);

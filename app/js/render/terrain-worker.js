@@ -1,19 +1,13 @@
 // Builds terrain chunks off the main thread (see terrain.js): elevation from the real maps plus the procedural
 // octaves larger than the mesh spacing, smooth normals across chunk borders, skirts against cracks.
-import { loadDem } from './dem.js';
+import { loadDem, loadPngRGBA } from './dem.js';
 import { TerrainFn, PERIOD, BODY, FACES } from './terrain-fn.js';
 
 let T = null;
 const queue = [];
 let ready = false;
 
-async function loadAux(url) {
-  const res = await fetch(url);
-  const bmp = await createImageBitmap(await res.blob(), { colorSpaceConversion: 'none', premultiplyAlpha: 'none' });
-  const c = new OffscreenCanvas(bmp.width, bmp.height), g = c.getContext('2d', { willReadFrequently: true });
-  g.drawImage(bmp, 0, 0);
-  return { w: bmp.width, h: bmp.height, data: new Uint8Array(g.getImageData(0, 0, bmp.width, bmp.height).data.buffer) };
-}
+const loadAux = loadPngRGBA; // not through a canvas: see dem.js
 
 function build(msg) {
   const { id, face, level, x, y, N } = msg;

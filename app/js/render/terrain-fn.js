@@ -21,7 +21,8 @@ export const BODY = {
   moon: { kMax: 10, rough: 0.8, crat: 1.0, rock: 0.5, ripple: 0, ridge: 0.15, seed: 11 },
   mercury: { kMax: 10, rough: 0.85, crat: 0.95, rock: 0.45, ripple: 0, ridge: 0.2, seed: 23 },
   mars: { kMax: 11, rough: 0.7, crat: 0.55, rock: 0.75, ripple: 1, ridge: 0.3, seed: 37 },
-  venus: { kMax: 12, rough: 0.55, crat: 0.04, rock: 0.9, ripple: 0, ridge: 0.6, seed: 53 },
+  venus: { kMax: 12, rough: 0.55, crat: 0, // the thick atmosphere stops impactors that would make craters under ~2 km: none at the generated scales
+    rock: 0, ripple: 0, ridge: 0.6, seed: 53 }, // Venera panoramas: flat plates and fine soil, no rounded boulders
 };
 // cube faces: normal, u axis, v axis (body frame: x -> lat 0 / lon 0, y -> north pole, lon 90E -> -z)
 export const FACES = [

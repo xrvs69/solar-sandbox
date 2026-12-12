@@ -33,3 +33,43 @@ export async function loadDem(url) {
   }
   return { w, h, lo, step, hi: lo + 65535 * step, data: q };
 }
+
+// The surface class maps (*_aux.png, 8-bit RGBA, written by build.py). Decoded here rather than through a canvas:
+// a canvas premultiplies by alpha, which wipes the other three channels wherever the fourth class is 0.
+// Returns { w, h, data: Uint8Array RGBA } with row 0 = north.
+export async function loadPngRGBA(url) {
+  const res = await fetch(url);
+  if (!res.ok) throw new Error('PNG ' + url + ': HTTP ' + res.status);
+  const b = new Uint8Array(await res.arrayBuffer()), dv = new DataView(b.buffer);
+  let p = 8, w = 0, h = 0, depth = 0, ctype = 0, inter = 0;
+  const idat = [];
+  while (p < b.length) {
+    const len = dv.getUint32(p), type = String.fromCharCode(b[p + 4], b[p + 5], b[p + 6], b[p + 7]);
+    if (type === 'IHDR') { w = dv.getUint32(p + 8); h = dv.getUint32(p + 12); depth = b[p + 16]; ctype = b[p + 17]; inter = b[p + 20]; }
+    else if (type === 'IDAT') idat.push(b.subarray(p + 8, p + 8 + len));
+    else if (type === 'IEND') break;
+    p += 12 + len;
+  }
+  if (depth !== 8 || inter !== 0 || (ctype !== 6 && ctype !== 2)) throw new Error('PNG ' + url + ': unsupported format');
+  const bpp = ctype === 6 ? 4 : 3, stride = w * bpp;
+  const raw = new Uint8Array(await new Response(new Blob(idat).stream().pipeThrough(new DecompressionStream('deflate'))).arrayBuffer());
+  const out = new Uint8Array(w * h * 4), cur = new Uint8Array(stride), prev = new Uint8Array(stride);
+  for (let y = 0, q = 0; y < h; y++) {
+    const f = raw[q++];
+    for (let i = 0; i < stride; i++) {
+      const x = raw[q++], a = i >= bpp ? cur[i - bpp] : 0, up = prev[i], c = i >= bpp ? prev[i - bpp] : 0;
+      let v;
+      if (f === 0) v = x;
+      else if (f === 1) v = x + a;
+      else if (f === 2) v = x + up;
+      else if (f === 3) v = x + ((a + up) >> 1);
+      else { const pa = Math.abs(up - c), pb = Math.abs(a - c), pc = Math.abs(a + up - 2 * c); v = x + (pa <= pb && pa <= pc ? a : pb <= pc ? up : c); }
+      cur[i] = v & 255;
+    }
+    const o = y * w * 4;
+    if (bpp === 4) out.set(cur, o);
+    else for (let i = 0; i < w; i++) { out[o + i * 4] = cur[i * 3]; out[o + i * 4 + 1] = cur[i * 3 + 1]; out[o + i * 4 + 2] = cur[i * 3 + 2]; out[o + i * 4 + 3] = 255; }
+    prev.set(cur);
+  }
+  return { w, h, data: out };
+}
