@@ -140,7 +140,7 @@ function rocks(px, py, pz, s, m, dens, lam) {
     const q = ex * ex + ey * ey + ez * ez + 0.25 * (((hh >>> 24) & 255) / 256 - 0.5) * (ex * ey - ey * ez);
     if (q >= 1) continue;
     const top = r * lam * (0.55 + 0.4 * (((h2 >>> 30) & 3) / 3));
-    h = Math.max(h, w * top * Math.sqrt(1 - q));
+    h = Math.max(h, w * top * Math.sqrt(1 - q) * sstep(1, 0.85, q));
   }
   return h;
 }
@@ -213,7 +213,7 @@ export function ripples(x, y, z, sand, kMin) {
     const w = gnoise(x / L, y / L, z / L, 77 + k, m) * 5;
     const c1 = 0.5 + 0.5 * Math.sin(x / lam * 2 * Math.PI + w), c2 = 0.5 + 0.5 * Math.sin(z / lam * 2 * Math.PI + w);
     const c = wx * c1 * c1 + wz * c2 * c2;
-    h += sand * lam * 0.06 * (c - 0.33) * (k === 3 ? 1.6 : 1);
+    h += sand * lam * 0.06 * (c - 0.33) * (k === 3 ? 0.7 : 1);
   }
   return h;
 }

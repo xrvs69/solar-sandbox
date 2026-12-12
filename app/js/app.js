@@ -4418,7 +4418,7 @@ function updateRoverTracks() {
     const b = bodyById('probe_' + p.id), host = bodyById(p.host);
     let T = roverTracks.get(p.id);
     const want = !!(p.traverse && b && !b.hidden && host?.vis && S.probePaths && b.track);
-    if (!want) { if (T) T.line.visible = false; continue; }
+    if (!want) { if (T) { T.line.visible = false; if (T.tl) T.tl.visible = false; } continue; }
     if (!T) {
       const n = p.traverse.length, geo = new THREE.BufferGeometry(); geo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(n * 3), 3));
       T = { line: new THREE.Line(geo, new THREE.LineBasicMaterial({ color: new THREE.Color(p.color), transparent: true, opacity: 0.9 })), key: '', n };
@@ -4437,7 +4437,37 @@ function updateRoverTracks() {
     T.line.geometry.setDrawRange(0, Math.max(0, k));
     const near = len(sub(camAbsKm, sim.pos(host.index))) < R * 1.6;
     T.line.visible = near && k > 1;
+    // close to the ground the globe is replaced by the terrain: draw the same traverse on the terrain's real relief
+    const TR = terrainOf(host);
+    if (TR && T.line.visible) {
+      if (!T.tl || T.tlFor !== TR || T.tlN !== p.traverse.length) buildTerrainTraverse(T, p, TR);
+      if (T.tl.parent !== TR.group) TR.group.add(T.tl);
+      let m = 0; while (m < T.tlSol.length && T.tlSol[m] <= sol) m++;
+      T.tl.geometry.setDrawRange(0, m); T.tl.visible = m > 1;
+    } else if (T.tl) T.tl.visible = false;
   }
+}
+// traverse points densified to ~4 m and set 0,25 m above the generated terrain (km, body-fixed, relative to a local origin for float precision)
+function buildTerrainTraverse(T, p, TR) {
+  if (T.tl) { T.tl.removeFromParent(); T.tl.geometry.dispose(); }
+  const R = TR.R, pts = [], sols = [];
+  const dirOfLL = (la, lo) => { const c = Math.cos(la * DEG_); return [c * Math.cos(lo * DEG_), Math.sin(la * DEG_), -c * Math.sin(lo * DEG_)]; };
+  const tr = p.traverse;
+  for (let k = 0; k < tr.length; k++) {
+    const a = dirOfLL(tr[k].lat, tr[k].lon), b = k + 1 < tr.length ? dirOfLL(tr[k + 1].lat, tr[k + 1].lon) : a;
+    const seg = Math.hypot(b[0] - a[0], b[1] - a[1], b[2] - a[2]) * R * 1000, n = Math.max(1, Math.min(400, Math.ceil(seg / 4)));
+    for (let i = 0; i < (k + 1 < tr.length ? n : 1); i++) {
+      const t = i / n, d = norm([a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t]);
+      const r = R + TR.heightAt(d[0], d[1], d[2], 0) + 0.00025;
+      pts.push(d[0] * r, d[1] * r, d[2] * r); sols.push(tr[k].sol);
+    }
+  }
+  const o = [pts[0], pts[1], pts[2]], a = new Float32Array(pts.length);
+  for (let i = 0; i < pts.length; i += 3) { a[i] = pts[i] - o[0]; a[i + 1] = pts[i + 1] - o[1]; a[i + 2] = pts[i + 2] - o[2]; }
+  const geo = new THREE.BufferGeometry(); geo.setAttribute('position', new THREE.BufferAttribute(a, 3));
+  T.tl = new THREE.Line(geo, new THREE.LineBasicMaterial({ color: new THREE.Color(p.color), transparent: true, opacity: 0.85 }));
+  T.tl.position.set(o[0], o[1], o[2]); T.tl.frustumCulled = false; T.tl.renderOrder = 3;
+  T.tlFor = TR; T.tlN = tr.length; T.tlSol = sols;
 }
 // live positions: NASA MMGIS rover traverses, JPL Horizons for the Roadster (through the app's main process)
 async function fetchLive() {

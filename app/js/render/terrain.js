@@ -72,7 +72,7 @@ float tRocks(vec3 p, int s, int m, float dens, float lam, inout float cover) {
     float q = dot(e, e) + 0.25 * (float((hh >> 24) & 255u) / 256.0 - 0.5) * (e.x * e.y - e.y * e.z);
     if (q >= 1.0) continue;
     float top = r * lam * (0.55 + 0.4 * float((h2 >> 30) & 3u) / 3.0);
-    h = max(h, w * top * sqrt(1.0 - q));
+    h = max(h, w * top * sqrt(1.0 - q) * smoothstep(1.0, 0.85, q));
     cover = max(cover, w * smoothstep(1.0, 0.7, q));
   }
   return h;
@@ -132,22 +132,37 @@ float tRipples(vec3 x, vec3 xa, float sand, int kLo, int kHi) {
     float w = tNoise(x / L, 77 + k, m) * 5.0;
     float c1 = 0.5 + 0.5 * sin(x.x / lam * 6.28318530718 + w), c2 = 0.5 + 0.5 * sin(x.z / lam * 6.28318530718 + w);
     float c = wx * c1 * c1 + wz * c2 * c2;
-    h += sand * lam * 0.06 * (c - 0.33) * (k == 3 ? 1.6 : 1.0);
+    h += sand * lam * 0.06 * (c - 0.33) * (k == 3 ? 0.7 : 1.0);
   }
   return h;
 }
 // Worley cells (full 3x3x3 neighbourhood, so the edges never jump along the cell grid): x = distance to the nearest centre, y = to the second nearest
-vec2 tCells(vec3 p, int s, int m) {
+vec3 tCells(vec3 p, int s, int m) {
   ivec3 b = ivec3(floor(p)) - 1;
-  float d1 = 9.0, d2 = 9.0;
+  float d1 = 9.0, d2 = 9.0; uint id = 0u;
   for (int dz = 0; dz < 3; dz++) for (int dy = 0; dy < 3; dy++) for (int dx = 0; dx < 3; dx++) {
     ivec3 c = b + ivec3(dx, dy, dz);
     uint h = tHash(c & m, s);
     vec3 o = vec3(c) + vec3(float(h & 1023u), float((h >> 10) & 1023u), float((h >> 20) & 1023u)) / 1024.0;
     float d = length(p - o);
-    if (d < d1) { d2 = d1; d1 = d; } else if (d < d2) d2 = d;
+    if (d < d1) { d2 = d1; d1 = d; id = h; } else if (d < d2) d2 = d;
   }
-  return vec2(d1, d2);
+  return vec3(d1, d2, float(id >> 22u) / 1024.0); // z = a random value per cell (0..1)
+}
+// pebbles and gravel: at most one grain per lattice cell, kept inside its cell (so no seams); returns the cover, adds the
+// height (m) to h and gives a random value per grain in id. lam = cell size (m).
+float tPebbles(vec3 p, int s, int m, float dens, float lam, inout float h, inout float id) {
+  ivec3 c = ivec3(floor(p)); uint hh = tHash(c & m, s);
+  if (float(hh & 1023u) / 1024.0 >= dens) return 0.0;
+  uint h2 = tHash(c & m, s + 13);
+  float r = 0.16 + 0.2 * float((hh >> 10) & 255u) / 256.0;
+  vec3 o = vec3(c) + 0.5 + (0.48 - r) * (vec3(float(h2 & 1023u), float((h2 >> 10) & 1023u), float((h2 >> 20) & 1023u)) / 511.5 - 1.0);
+  vec3 e = (p - o) / r;
+  float q = dot(e, e) + 0.45 * e.x * e.z - 0.3 * e.y * e.z * float((h2 >> 30) & 1u); // flattened, elongated grains
+  if (q >= 1.0) return 0.0;
+  h = max(h, sqrt(1.0 - q) * smoothstep(1.0, 0.8, q) * r * lam * 0.6); // rounded foot: no hard edge in the shading
+  id = float((hh >> 18) & 1023u) / 1024.0;
+  return smoothstep(1.0, 0.6, q);
 }
 `;
 
@@ -160,87 +175,184 @@ float tSmooth(float a, float b, float x) { return smoothstep(a, b, x); }
 vec3 tMat(vec3 tint, float grain, float n1, float n2) { return tint * (1.0 + grain * n1 + grain * 0.6 * n2); }
 vec3 surfaceMaterials(vec3 base, vec4 cls, float slope, float elev, float lat, float fresh, float rockC, float floorM,
                       vec3 pL, int mL, float pxm, inout float h, inout float rough) {
-  // shared fine noises (periodic lattice, metres)
-  float n1 = pxm < 0.12 ? tNoise(pL / 0.25, 901, int(${PERIOD}.0 / 0.25) - 1) * (1.0 - tSmooth(0.06, 0.12, pxm)) : 0.0; // each fades out before it is skipped
-  float n2 = pxm < 1.0 ? tNoise(pL / 2.0, 902, int(${PERIOD}.0 / 2.0) - 1) * (1.0 - tSmooth(0.5, 1.0, pxm)) : 0.0;
-  float n3 = pxm < 8.0 ? tNoise(pL / 16.0, 903, int(${PERIOD}.0 / 16.0) - 1) * (1.0 - tSmooth(4.0, 8.0, pxm)) : 0.0;
+  // shared fine noises (periodic lattice, metres); each fades out before it is skipped
+  #define TN(sc, sd) tNoise(pL / (sc), sd, int(${PERIOD}.0 / (sc) + 0.5) - 1)
+  #define TZ(sc, sd) (pxm < (sc) * 0.25 ? TN(sc, sd) * (1.0 - tSmooth((sc) * 0.12, (sc) * 0.25, pxm)) : 0.0)
+  float n1 = pxm < 0.12 ? TN(0.25, 901) * (1.0 - tSmooth(0.06, 0.12, pxm)) : 0.0;
+  float n2 = pxm < 1.0 ? TN(2.0, 902) * (1.0 - tSmooth(0.5, 1.0, pxm)) : 0.0;
+  float n3 = pxm < 8.0 ? TN(16.0, 903) * (1.0 - tSmooth(4.0, 8.0, pxm)) : 0.0;
+  // geological zones from metres to a kilometre: which surface is exposed where
+  // (scaled to about unit standard deviation, so the thresholds below read as fractions of the area)
+  float z1 = TZ(8.0, 941) * 5.5, z2 = TZ(64.0, 942) * 5.5, z3 = TZ(512.0, 943) * 5.5;
+  float zA = (z3 * 0.35 + z2 * 0.5 + z1 * 0.35) / 0.71, zB = (TZ(128.0, 944) * 0.7 + TZ(16.0, 945) * 0.3) * 5.5 / 0.76;
   float lum = dot(base, vec3(0.3, 0.55, 0.15));
+  // a material with its own hue (grey basalt, white ice): the result is that colour at the local brightness of the map
+  #define TABS(c) ((c) * lum / max(base, vec3(0.01)))
+  float pebH = 0.0, pebId = 0.0, peb = 0.0, peb2 = 0.0, pebId2 = 0.0;
   vec3 acc = vec3(0.0); float wsum = 0.0;
   #define ADD(wt, col) { float w_ = (wt); if (w_ > 0.001) { acc += w_ * (col); wsum += w_; } }
+  #define PEB(dens, sc, sd, cov, idv) if (pxm < (sc) * 0.25 && (dens) > 0.01) { cov = tPebbles(pL / (sc), sd, int(${PERIOD}.0 / (sc) + 0.5) - 1, dens, sc, pebH, idv) * (1.0 - tSmooth((sc) * 0.12, (sc) * 0.25, pxm)); }
 #if T_BODY == 1
-  // ------------------------------------------------ Moon
+  // ------------------------------------------------ Moon (Apollo surface photography, LROC NAC)
   float mare = cls.y, hiland = 1.0 - mare, psr = cls.w;
   float steep = tSmooth(0.35, 0.6, slope);
-  ADD(mare * (1.0 - steep), tMat(vec3(1.0, 0.985, 0.96), 0.07, n1, n2));              // 1 mature mare regolith
-  ADD(hiland * (1.0 - steep), tMat(vec3(1.02, 1.0, 0.975), 0.06, n1, n2));            // 2 highland anorthosite regolith
+  float flatF = 1.0 - steep;
+  float immature = tSmooth(0.5, 1.2, zA);                       // younger soil, less space-weathered
+  float dense = tSmooth(0.4, 1.0, zB);                           // compacted vs fluffy regolith
+  ADD(mare * flatF * (1.0 - immature), tMat(vec3(1.0, 0.985, 0.96), 0.07, n1, n2));          // 1 mature mare regolith
+  ADD(mare * flatF * immature, tMat(vec3(1.1, 1.09, 1.07), 0.08, n1, n2));                   // 2 immature mare soil
+  ADD(hiland * flatF * (1.0 - immature), tMat(vec3(1.02, 1.0, 0.975), 0.06, n1, n2));        // 3 highland anorthosite regolith
+  ADD(hiland * flatF * immature, tMat(vec3(1.16, 1.15, 1.14), 0.07, n1, n2));                // 4 bright immature highland soil
+  ADD(flatF * dense * 0.6, tMat(vec3(0.9, 0.89, 0.88), 0.03, n1, n2));                        // 5 compacted, darker soil
   float ray = max(cls.z * tSmooth(-0.2, 0.4, n3), fresh);
-  ADD(ray * 1.2, tMat(vec3(1.3, 1.31, 1.34), 0.1, n1, n2));                           // 3 fresh ejecta and rays
-  ADD(steep * 1.3, tMat(vec3(1.16, 1.15, 1.14), 0.14, n1, n3));                       // 4 talus on crater walls
-  ADD(rockC * 2.0, tMat(vec3(1.22, 1.22, 1.25), 0.18, n1, n2));                       // 5 boulders (fresh rock)
-  ADD(floorM * 0.6 * (1.0 - steep), tMat(vec3(0.86, 0.85, 0.84), 0.04, n1, n2));     // 6 impact melt on crater floors
-  ADD(tSmooth(0.1, 0.06, lum) * 0.8, tMat(vec3(0.84, 0.8, 0.76), 0.03, n1, n2));      // 7 dark pyroclastic mantle
-  ADD(psr * 1.5, tMat(vec3(1.06, 1.1, 1.16), 0.05, n1, n2));                          // 8 frost in permanent shadow
-  ADD(tSmooth(0.35, 0.7, n3) * 0.25 * hiland, tMat(vec3(0.95, 0.95, 0.95), 0.12, n1, n2)); // 9 space-weathered patches
-  h += 0.012 * n1 * (1.0 - steep); // footprint-scale lumps in the loose regolith
+  ADD(ray * 1.2, tMat(vec3(1.3, 1.31, 1.34), 0.1, n1, n2));                                 // 6 fresh ejecta and rays
+  ADD(steep * 1.3, tMat(vec3(1.16, 1.15, 1.14), 0.14, n1, n3));                             // 7 talus on crater walls
+  float hide = steep < 1.0 ? tSmooth(0.12, 0.3, slope) * (1.0 - steep) : 0.0;
+  float hr = 1.0 - abs(TZ(2.0, 946)); hr *= hr;
+  ADD(hide * 0.8, tMat(vec3(1.06, 1.05, 1.04) * (0.9 + 0.2 * hr), 0.06, n1, n2));          // 8 "elephant hide" creep texture on slopes
+  h += hide * 0.04 * hr;
+  ADD(rockC * 2.0, tMat(vec3(1.22, 1.22, 1.25), 0.18, n1, n2));                             // 9 boulders (fresh breccia)
+  ADD(floorM * 0.6 * flatF, tMat(vec3(0.82, 0.81, 0.8), 0.04, n1, n2));                      // 10 impact melt on crater floors
+  ADD(tSmooth(0.1, 0.06, lum) * 0.8, tMat(vec3(0.84, 0.8, 0.76), 0.03, n1, n2));            // 11 dark pyroclastic mantle
+  ADD(tSmooth(0.1, 0.06, lum) * tSmooth(1.2, 1.8, z2) * 0.9, tMat(vec3(1.1, 0.94, 0.78), 0.04, n1, n2)); // 12 orange volcanic glass
+  ADD(psr * 1.5, tMat(vec3(1.06, 1.1, 1.16), 0.05, n1, n2));                                // 13 frost in permanent shadow
+  ADD(tSmooth(0.35, 0.7, n3) * 0.25 * hiland, tMat(vec3(0.95, 0.95, 0.95), 0.12, n1, n2));  // 14 space-weathered patches
+  // rock fragments in the regolith: more on fresh ejecta and highland, gravel everywhere
+  float clast = 0.06 + 0.25 * ray + 0.08 * hiland + 0.15 * steep + 0.1 * tSmooth(0.0, 1.0, z1);
+  PEB(clast, 0.25, 951, peb, pebId)
+  PEB(clast * 1.6, 0.0625, 952, peb2, pebId2)
+  ADD(peb * 14.0, tMat(mix(vec3(0.78, 0.77, 0.76), vec3(1.35, 1.35, 1.36), pebId), 0.08, n1, n2)); // 15 cobbles (basalt dark, anorthosite light)
+  ADD(peb2 * 8.0, tMat(mix(vec3(0.85, 0.84, 0.83), vec3(1.25, 1.25, 1.26), pebId2), 0.04, n1, n2)); // 16 gravel and glass beads
+  h += 0.012 * n1 * flatF + pebH;
 #elif T_BODY == 2
-  // ------------------------------------------------ Mercury
+  // ------------------------------------------------ Mercury (MESSENGER MDIS)
   float lrm = cls.y, br = cls.z, psr = cls.w;
   float steep = tSmooth(0.35, 0.6, slope);
+  float flatF = 1.0 - steep;
   float smoothPl = tSmooth(0.65, 0.4, cls.x);
-  ADD((1.0 - smoothPl) * (1.0 - steep), tMat(vec3(1.0, 0.98, 0.95), 0.07, n1, n2));  // 1 intercrater plains
-  ADD(smoothPl * (1.0 - steep), tMat(vec3(1.04, 1.0, 0.95), 0.05, n1, n2));          // 2 smooth volcanic plains
-  ADD(lrm * 1.2, tMat(vec3(0.86, 0.89, 0.97), 0.06, n1, n2));                         // 3 low-reflectance material
-  ADD(max(fresh, br * tSmooth(-0.1, 0.5, n3)) * 1.2, tMat(vec3(1.3, 1.33, 1.38), 0.1, n1, n2)); // 4 fresh rays
-  float hol = br * tSmooth(0.45, 0.7, tNoise(pL / 64.0, 911, int(${PERIOD}.0 / 64.0) - 1)) * floorM;
-  ADD(hol * 3.0, tMat(vec3(1.45, 1.6, 1.8), 0.05, n1, n2));                           // 5 hollows (bright, blue)
+  float immature = tSmooth(0.5, 1.2, zA), dense = tSmooth(0.4, 1.0, zB);
+  ADD((1.0 - smoothPl) * flatF * (1.0 - immature), tMat(vec3(1.0, 0.98, 0.95), 0.07, n1, n2)); // 1 intercrater plains
+  ADD((1.0 - smoothPl) * flatF * immature, tMat(vec3(1.1, 1.09, 1.08), 0.07, n1, n2));      // 2 brighter immature soil
+  ADD(smoothPl * flatF, tMat(vec3(1.04, 1.0, 0.95), 0.05, n1, n2));                          // 3 smooth volcanic plains
+  ADD(flatF * dense * 0.5, tMat(vec3(0.9, 0.9, 0.9), 0.03, n1, n2));                         // 4 compacted darker regolith
+  ADD(lrm * 1.2, tMat(vec3(0.86, 0.89, 0.97), 0.06, n1, n2));                               // 5 low-reflectance material (graphite-rich)
+  ADD(lrm * tSmooth(0.8, 1.4, z2) * 1.2, tMat(vec3(0.72, 0.76, 0.86), 0.05, n1, n2));      // 6 darkest LRM blocks
+  ADD(max(fresh, br * tSmooth(-0.1, 0.5, n3)) * 1.2, tMat(vec3(1.3, 1.33, 1.38), 0.1, n1, n2)); // 7 fresh rays
+  float hol = br * tSmooth(0.45, 0.7, TN(64.0, 911)) * floorM;
+  ADD(hol * 3.0, tMat(vec3(1.45, 1.6, 1.8), 0.05, n1, n2));                                 // 8 hollows (bright, blue)
   if (hol > 0.3) h -= 0.8 * tSmooth(0.3, 0.6, hol);
-  ADD(steep * 1.3, tMat(vec3(1.12, 1.1, 1.08), 0.14, n1, n3));                        // 6 crater-wall talus
-  ADD(rockC * 2.0, tMat(vec3(1.16, 1.15, 1.15), 0.18, n1, n2));                       // 7 boulders
-  ADD(psr * 1.5, tMat(vec3(1.1, 1.14, 1.2), 0.05, n1, n2));                           // 8 ice in permanent shadow
-  ADD(tSmooth(0.06, 0.14, base.r - base.b) * 0.8, tMat(vec3(1.15, 1.06, 0.96), 0.06, n1, n2)); // 9 pyroclastic faculae
-  h += 0.01 * n1 * (1.0 - steep);
+  ADD(steep * 1.3, tMat(vec3(1.12, 1.1, 1.08), 0.14, n1, n3));                              // 9 crater-wall talus
+  float hide = tSmooth(0.12, 0.3, slope) * flatF; float hr = 1.0 - abs(TZ(2.0, 946)); hr *= hr;
+  ADD(hide * 0.8, tMat(vec3(1.05, 1.04, 1.03) * (0.9 + 0.2 * hr), 0.06, n1, n2));          // 10 creep texture on slopes
+  h += hide * 0.04 * hr;
+  ADD(rockC * 2.0, tMat(vec3(1.16, 1.15, 1.15), 0.18, n1, n2));                             // 11 boulders
+  ADD(floorM * 0.5 * flatF, tMat(vec3(0.84, 0.84, 0.85), 0.04, n1, n2));                     // 12 impact melt sheets
+  ADD(psr * 1.5, tMat(vec3(1.1, 1.14, 1.2), 0.05, n1, n2));                                 // 13 ice in permanent shadow
+  ADD(tSmooth(0.06, 0.14, base.r - base.b) * 0.8, tMat(vec3(1.15, 1.06, 0.96), 0.06, n1, n2)); // 14 pyroclastic faculae
+  float clast = 0.06 + 0.25 * max(fresh, br * 0.5) + 0.15 * steep + 0.1 * tSmooth(0.0, 1.0, z1);
+  PEB(clast, 0.25, 951, peb, pebId)
+  PEB(clast * 1.6, 0.0625, 952, peb2, pebId2)
+  ADD(peb * 14.0, tMat(mix(vec3(0.74, 0.75, 0.78), vec3(1.3, 1.3, 1.32), pebId), 0.08, n1, n2)); // 15 cobbles
+  ADD(peb2 * 8.0, tMat(mix(vec3(0.84, 0.84, 0.86), vec3(1.2, 1.2, 1.22), pebId2), 0.04, n1, n2)); // 16 gravel
+  h += 0.01 * n1 * flatF + pebH;
 #elif T_BODY == 3
-  // ------------------------------------------------ Venus
+  // ------------------------------------------------ Venus (Venera 9, 10, 13 and 14 panoramas, Magellan)
+  // The plains are platy basalt: flatF slabs a few cm thick, layered, with dark fine soil and gravel in the gaps
+  // (Venera 10, 13, 14), angular blocks on slopes (Venera 9), rough flows and tessera ridges seen by radar.
   float roughF = cls.y, tess = cls.z, snow = cls.w;
-  vec2 cl = pxm < 0.3 ? tCells(pL / 2.0, 921, int(${PERIOD}.0 / 2.0 + 0.5) - 1) : vec2(0.5, 1.0);
-  float crack = (1.0 - tSmooth(0.0, 0.12, cl.y - cl.x)) * (1.0 - tSmooth(0.12, 0.3, pxm)); // fades out while the crack is still wider than a pixel
-  float plains = (1.0 - roughF) * (1.0 - tess);
-  float soil = tSmooth(0.15, 0.55, n2 * 0.5 + n3 * 0.6) * plains;
-  ADD(plains * (1.0 - soil), tMat(vec3(0.95, 0.93, 0.9), 0.08, n1, n2) * (1.0 - 0.45 * crack)); // 1 platy basalt slabs
-  ADD(soil * 1.1, tMat(vec3(0.72, 0.68, 0.64), 0.05, n1, n2));                         // 2 fine dark soil between slabs
-  h += plains * (1.0 - soil) * 0.06 * (1.0 - crack); // plates stand a few cm above the soil, broken along the cracks
-  ADD(roughF * (1.0 - tess) * 1.1, tMat(vec3(1.0, 0.96, 0.92), 0.16, n1, n3));        // 3 rough (radar-bright) lava flows
-  ADD(tess * 1.2, tMat(vec3(1.06, 1.03, 1.0), 0.12, n1, n3));                          // 4 tessera ridges
-  ADD(tSmooth(0.25, 0.5, slope) * (1.0 - tess), tMat(vec3(0.85, 0.82, 0.8), 0.1, n1, n2)); // 5 volcano flanks / scarps
-  ADD(fresh * 1.5 + rockC * 1.2, tMat(vec3(1.08, 1.05, 1.02), 0.15, n1, n2));         // 6 crater ejecta and blocks
-  ADD(snow * 2.5, tMat(vec3(1.7, 1.7, 1.72), 0.08, n1, n2));                           // 7 high-altitude "metal frost"
+  float steep = tSmooth(0.25, 0.5, slope);
+  float plains = (1.0 - roughF) * (1.0 - tess) * (1.0 - steep);
+  // zones: slab pavement (Venera 14) / slabs with soil (Venera 13) / soil and gravel / block field (Venera 9) / young dark lava / weathered crust
+  float zSoil = tSmooth(0.4, 1.0, -zA);
+  float zBlock = tSmooth(0.5, 1.1, zB) * (1.0 - zSoil);
+  float zYoung = tSmooth(0.7, 1.3, z3 * 0.8 + z1 * 0.3);
+  float zWeath = tSmooth(0.6, 1.2, -zB) * (1.0 - zYoung);
+  // big slabs (2 m cells) broken into smaller plates (0.5 m)
+  vec3 wv = pxm < 0.3 ? vec3(TN(1.0, 905), TN(0.5, 906), TN(1.0, 907)) * (1.0 - tSmooth(0.12, 0.3, pxm)) : vec3(0.0); // warps the cracks so the slabs are irregular
+  vec3 cA = pxm < 0.3 ? tCells(pL / 2.0 + wv * 0.35, 921, int(${PERIOD}.0 / 2.0 + 0.5) - 1) : vec3(0.5, 1.0, 0.5);
+  vec3 cB = pxm < 0.08 ? tCells(pL / 0.5 + wv * 0.5, 922, int(${PERIOD}.0 / 0.5 + 0.5) - 1) : vec3(0.5, 1.0, 0.5);
+  float fA = 1.0 - tSmooth(0.12, 0.3, pxm), fB = 1.0 - tSmooth(0.03, 0.08, pxm);
+  float gapA = 0.03 + 0.1 * zSoil;                                    // wider soil-filled gaps where soil is common
+  float crackA = (1.0 - tSmooth(gapA * 0.7, gapA, cA.y - cA.x + 0.03 * n1)) * fA;
+  float crackB = (1.0 - tSmooth(0.02, 0.05, cB.y - cB.x + 0.02 * n1)) * fB * (0.4 + 0.6 * zBlock + 0.3 * zWeath);
+  float slab = plains * (1.0 - crackA) * (1.0 - zSoil * 0.6);
+  float n0 = pxm < 0.03 ? TN(0.0625, 900) * (1.0 - tSmooth(0.015, 0.03, pxm)) : 0.0; // vesicles and grain on the rock faces
+  float rgr = 1.0 + 0.16 * n0 + 0.1 * n1;
+  float tone = (cA.z - 0.5) * fA + (cB.z - 0.5) * 0.5 * fB;          // each slab has its own shade
+  float layer = 0.5 + 0.5 * sin((elev * 30000.0 + cA.z * 6.0 + n2 * 2.0) * 6.28318530718); // thin bedding on the slab edges
+  vec3 slabC = mix(vec3(0.95, 0.92, 0.88), vec3(1.12, 1.06, 0.98), zWeath) * (1.0 + 0.28 * tone);
+  ADD(slab * (1.0 - zYoung) * (1.0 - zBlock), tMat(slabC, 0.14, n1, n2) * rgr * (1.0 - 0.45 * crackB)); // 1 layered platy basalt slabs
+  ADD(slab * zYoung, tMat(vec3(0.7, 0.68, 0.66) * (1.0 + 0.2 * tone), 0.06, n1, n2) * (1.0 - 0.35 * crackB)); // 2 young dark lava plates
+  ADD(slab * zBlock, tMat(vec3(1.0, 0.96, 0.92) * (1.0 + 0.3 * tone), 0.12, n1, n2) * (1.0 - 0.5 * crackB)); // 3 broken plates and blocks
+  ADD(crackA * (1.0 - tess * 0.5) * 2.0 + plains * zSoil * 0.5, tMat(vec3(0.55, 0.5, 0.46), 0.05, n1, n2)); // 4 dark fine soil in the gaps
+  h += slab * (0.05 + 0.04 * tone + 0.015 * layer) * (1.0 - crackB) - plains * crackA * 0.03; // slabs stand above the soil, each at its own level
+  // gravel and granules collect in the gaps (Venera 13)
+  PEB((0.12 + 0.5 * crackA + 0.3 * zSoil) * plains, 0.125, 953, peb, pebId)
+  PEB((0.2 + 0.5 * crackA) * plains, 0.0625, 954, peb2, pebId2)
+  ADD(peb * 14.0, tMat(mix(vec3(0.62, 0.58, 0.55), vec3(1.05, 1.0, 0.95), pebId), 0.06, n1, n2)); // 5 pebbles and slab fragments
+  ADD(peb2 * 8.0, tMat(mix(vec3(0.7, 0.65, 0.6), vec3(0.95, 0.9, 0.85), pebId2), 0.04, n1, n2)); // 6 granules (coarse sand)
+  ADD(roughF * (1.0 - tess) * (1.0 - crackA) * 1.1, tMat(vec3(0.82, 0.8, 0.78) * (1.0 + 0.25 * tone), 0.2, n1, n3) * rgr * (1.0 - 0.4 * crackB)); // 7 rough (radar-bright) lava flows
+  ADD(roughF * tSmooth(0.2, 0.5, z1) * 0.8, tMat(vec3(0.62, 0.6, 0.58), 0.12, n1, n3));    // 8 clinker in rough flows
+  ADD(tess * (1.0 - crackA * 0.5) * 1.2, tMat(vec3(1.08, 1.04, 0.98) * (1.0 + 0.2 * tone), 0.16, n1, n3) * rgr * (1.0 - 0.4 * crackB));        // 9 tessera ridges (deformed old crust)
+  ADD(tess * tSmooth(0.0, 0.4, -z2) * 0.8, tMat(vec3(0.8, 0.75, 0.7), 0.05, n1, n2));      // 10 fines in tessera troughs
+  ADD(steep * (1.0 - tess), tMat(vec3(0.85, 0.82, 0.8), 0.1, n1, n2));                      // 11 volcano flanks and scarps
+  ADD(rockC * 1.6 + fresh * 1.5, tMat(vec3(1.06, 1.02, 0.98), 0.15, n1, n2));              // 12 angular blocks (Venera 9)
+  ADD(snow * 2.5, tMat(vec3(1.7, 1.7, 1.72), 0.08, n1, n2));                                // 13 high-altitude "metal frost"
   if (snow > 0.2) rough = mix(rough, 0.45, snow);
-  ADD(tSmooth(0.3, 0.6, n3) * 0.3 * plains, tMat(vec3(0.82, 0.79, 0.76), 0.04, n1, n2)); // 8 wind streaks and fines
+  ADD(tSmooth(0.3, 0.6, n3) * 0.35 * plains * (1.0 - slab), tMat(vec3(0.88, 0.82, 0.74), 0.04, n1, n2)); // 14 wind-blown fines and streaks
+  h += pebH + 0.006 * n0 * (1.0 - crackA);
 #elif T_BODY == 4
-  // ------------------------------------------------ Mars
+  // ------------------------------------------------ Mars (Curiosity, Perseverance, Opportunity and Spirit images)
   float dust = cls.y, sand = cls.z, ice = cls.w;
   float steep = tSmooth(0.32, 0.6, slope);
+  float flatF = 1.0 - steep;
   float bare = (1.0 - dust) * (1.0 - sand) * (1.0 - ice);
-  ADD(dust * (1.0 - steep) * (1.0 - ice), tMat(vec3(1.05, 0.95, 0.86), 0.04, n1, n2)); // 1 dust mantle
+  // zones: mudstone/sandstone pavement, pebble lag, sand sheets and drifts, dust
+  float zRock = tSmooth(0.2, 0.7, zA) * (1.0 - ice);
+  float zSandS = tSmooth(0.5, 1.0, -zA) * (1.0 - ice) * (1.0 - zRock);
+  float zDrift = tSmooth(0.6, 1.1, zB) * (1.0 - zRock) * (1.0 - ice);
+  float zLag = (1.0 - zRock) * (1.0 - zSandS) * (1.0 - zDrift) * (1.0 - ice);
   float rip = pxm < 2.0 ? tRipples(pL, vAbs, 1.0, max(-1, int(ceil(log2(pxm * 3.0)))), 3) * (1.0 - tSmooth(1.0, 2.0, pxm)) : 0.0;
-  ADD(sand * (1.0 - ice), tMat(vec3(0.82, 0.82, 0.84), 0.05, n1, n2) * (1.0 + 0.6 * rip)); // 2 dark basaltic sand
-  vec2 cl = pxm < 0.12 ? tCells(pL, 931, int(${PERIOD}.0 + 0.5) - 1) : vec2(0.5, 1.0);
-  float crack = (1.0 - tSmooth(0.0, 0.08, cl.y - cl.x)) * (1.0 - tSmooth(0.05, 0.12, pxm));
-  float crust = bare * (1.0 - steep) * tSmooth(-0.2, 0.3, n3);
-  ADD(crust, tMat(vec3(1.02, 0.97, 0.92), 0.05, n1, n2) * (1.0 - 0.3 * crack));        // 3 duricrust plates
-  h -= crust * crack * 0.025;
-  float band = 0.5 + 0.5 * sin(elev * 1000.0 / 2.5 + 3.0 * tNoise(pL / 32.0, 932, int(${PERIOD}.0 / 32.0 + 0.5) - 1));
-  ADD(steep * (1.0 - ice), tMat(vec3(1.08, 0.97, 0.86) * (0.88 + 0.24 * band), 0.1, n1, n3)); // 4 layered sedimentary bedrock
+  ADD(dust * flatF * (1.0 - ice) * (1.0 - zRock * 0.7) * (1.0 - zSandS * 0.85), tMat(vec3(1.06, 0.95, 0.85), 0.04, n1, n2)); // 1 dust mantle
+  ADD(zDrift * flatF * 1.1, tMat(vec3(1.14, 0.98, 0.84), 0.03, n1, n2) * (1.0 + 0.25 * rip)); // 2 bright dust drifts
+  ADD((sand + zSandS * 1.6) * (1.0 - ice) * flatF, tMat(TABS(vec3(0.62, 0.6, 0.62)), 0.05, n1, n2) * (1.0 + 0.5 * rip)); // 3 dark basaltic sand sheets (grey, slightly blue)
+  h += zSandS * flatF * 0.05 * rip;
+  // bedrock pavement: Murray mudstone plates (1 m) with sulfate veins (bright, thin) and sand in the joints
+  vec3 cM = pxm < 0.12 ? tCells(pL, 931, int(${PERIOD}.0 + 0.5) - 1) : vec3(0.5, 1.0, 0.5);
+  float fM = 1.0 - tSmooth(0.05, 0.12, pxm);
+  float joint = (1.0 - tSmooth(0.0, 0.07, cM.y - cM.x)) * fM;
+  vec3 cV = pxm < 0.04 ? tCells(pL / 0.25, 933, int(${PERIOD}.0 / 0.25 + 0.5) - 1) : vec3(0.5, 1.0, 0.5);
+  float vein = (1.0 - tSmooth(0.0, 0.03, cV.y - cV.x)) * (1.0 - tSmooth(0.015, 0.04, pxm)) * tSmooth(0.2, 0.5, cV.z);
+  float plate = zRock * flatF * (1.0 - joint);
+  float ptone = (cM.z - 0.5) * fM;
+  ADD(plate * (1.0 - vein), tMat(mix(vec3(1.22, 1.08, 0.98), vec3(1.05, 0.95, 0.88), tSmooth(-1.0, 1.0, z2)) * (1.0 + 0.22 * ptone), 0.06, n1, n2)); // 4 mudstone / sandstone plates
+  ADD(plate * vein * 2.0, tMat(TABS(vec3(1.9, 1.85, 1.78)), 0.03, n1, n2));                      // 5 calcium-sulfate veins
+  ADD(zRock * flatF * joint * 1.2, tMat(TABS(vec3(0.66, 0.63, 0.63)), 0.04, n1, n2));             // 6 sand in the joints
+  h += plate * (0.04 + 0.03 * ptone) - zRock * joint * 0.03 + plate * vein * 0.006;
+  // duricrust between the zones
+  float crust = bare * flatF * tSmooth(-0.2, 0.3, n3) * (1.0 - zRock);
+  ADD(crust, tMat(vec3(1.02, 0.97, 0.92), 0.05, n1, n2) * (1.0 - 0.3 * joint));            // 7 duricrust
+  float band = 0.5 + 0.5 * sin(elev * 1000.0 / 2.5 + 3.0 * TN(32.0, 932));
+  ADD(steep * (1.0 - ice), tMat(vec3(1.08, 0.97, 0.86) * (0.88 + 0.24 * band), 0.1, n1, n3)); // 8 layered sedimentary bedrock
   h += steep * 0.15 * floor(band * 3.0) / 3.0;
   float lava = tSmooth(4.0, 8.0, elev) * (1.0 - dust * 0.6);
-  ADD(lava, tMat(vec3(0.8, 0.76, 0.74), 0.14, n1, n3));                                 // 5 Tharsis lava flows
-  ADD(rockC * 2.5, tMat(vec3(0.62, 0.58, 0.56), 0.15, n1, n2));                         // 6 basalt cobbles and boulders
-  ADD(ice * 2.0, tMat(vec3(1.45, 1.47, 1.52), 0.06, n1, n3));                           // 7 polar water ice
+  ADD(lava, tMat(mix(vec3(0.8, 0.76, 0.74), TABS(vec3(0.75, 0.73, 0.73)), 0.4), 0.14, n1, n3));    // 9 Tharsis lava flows
+  ADD(rockC * 2.5, tMat(mix(vec3(0.62, 0.58, 0.56), TABS(vec3(0.6, 0.58, 0.58)), 0.6), 0.15, n1, n2));                             // 10 basalt float rocks and boulders
+  ADD(ice * 2.0, tMat(TABS(vec3(1.55, 1.57, 1.62)), 0.06, n1, n3));                               // 11 polar water ice
   float co2 = tSmooth(58.0, 70.0, abs(lat)) * tSmooth(0.1, 0.5, n3) * (1.0 - ice);
-  ADD(co2 * 0.8, tMat(vec3(1.22, 1.22, 1.27), 0.05, n1, n2));                           // 8 CO2 frost patches
-  ADD(steep * tSmooth(0.2, 0.6, n2) * 0.6, tMat(vec3(1.12, 1.03, 0.94), 0.08, n1, n2)); // 9 gully and talus fans
-  ADD(fresh * 1.2, tMat(vec3(0.82, 0.83, 0.88), 0.08, n1, n2));                         // 10 fresh dark impact ejecta
-  ADD(bare * tSmooth(0.32, 0.45, lum) * (1.0 - steep), tMat(vec3(1.1, 1.06, 1.0), 0.06, n1, n2)); // 11 light-toned deposits
+  ADD(co2 * 0.8, tMat(TABS(vec3(1.35, 1.36, 1.42)), 0.05, n1, n2));                               // 12 CO2 frost patches
+  ADD(steep * tSmooth(0.2, 0.6, n2) * 0.6, tMat(vec3(1.12, 1.03, 0.94), 0.08, n1, n2));    // 13 gully and talus fans
+  ADD(fresh * 1.2, tMat(mix(vec3(0.82, 0.83, 0.88), TABS(vec3(0.75, 0.74, 0.76)), 0.5), 0.08, n1, n2));                             // 14 fresh dark impact ejecta
+  ADD(bare * tSmooth(0.32, 0.45, lum) * flatF, tMat(vec3(1.1, 1.06, 1.0), 0.06, n1, n2));   // 15 light-toned deposits
+  // pebble lag: dark basalt and pale sandstone pebbles on the regolith, hematite spherules ("blueberries") in places
+  float lagD = (0.1 + 0.55 * zLag + 0.25 * zRock * joint) * flatF * (1.0 - dust * 0.5) * (1.0 - zDrift);
+  PEB(lagD, 0.125, 955, peb, pebId)
+  PEB(lagD * 1.3, 0.0625, 956, peb2, pebId2)
+  float blue = tSmooth(1.0, 1.6, z3) * 0.8;
+  ADD(peb * 14.0, tMat(pebId < 0.65 ? mix(vec3(0.5, 0.47, 0.46), TABS(vec3(0.5, 0.49, 0.5)), 0.4 + 0.5 * pebId) : vec3(1.25, 1.1, 0.96), 0.08, n1, n2)); // 16 pebbles (basalt / sandstone)
+  ADD(peb2 * 8.0, tMat(mix(mix(vec3(0.6, 0.55, 0.52), TABS(vec3(0.58, 0.56, 0.56)), 0.4), TABS(vec3(0.4, 0.41, 0.46)), blue), 0.04, n1, n2)); // 17 granules and spherules
+  ADD(zLag * flatF * 0.6, tMat(vec3(0.96, 0.88, 0.8), 0.06, n1, n2));                        // 18 regolith under the lag
+  h += pebH;
 #endif
   return wsum > 0.0 ? acc / wsum : vec3(1.0);
 }
