@@ -994,7 +994,7 @@ canvas.addEventListener('pointerdown', (e) => {
   canvas.setPointerCapture(e.pointerId);
   if (throwMode && e.button === 0) { startThrow(e); return; }
   document.activeElement?.blur?.();
-  beginPointer(e, e.button === 0 ? pickAt(e.clientX, e.clientY) : null);
+  beginPointer(e, e.button === 0 && !walk && !drive ? pickAt(e.clientX, e.clientY) : null); // on the ground a drag only turns the view, never grabs the rover or the planet
 });
 function beginPointer(e, b) {
   drag = { x: e.clientX, y: e.clientY, moved: 0, look: e.button === 2 || e.shiftKey, button: e.button, shift: e.shiftKey,
@@ -2568,7 +2568,7 @@ applyOpts();
 updateUndoButtons();
 initHD();
 $('driveBtn').onclick = () => { if (focus?.def?.probe) enterDrive(focus.def.probe); };
-window.__solar = { renderer, get drive() { return drive; }, enterDrive: (...a) => enterDrive(...a), exitDrive: () => exitDrive(false), enterWalk: (la, lo, id) => enterWalk(la, lo, '', bodyById(id)), latLonAt: (x, y, id) => latLonAt(x, y, bodyById(id)), camPos: () => camera.position.toArray(), get terrains() { return terrains; }, focusNow: (id, d) => { const b = sim.bodies.find((x) => x.id === id); focus = b; transition = null; cam.dist = cam.distT = d || b.radius * 4; buildInfo(); }, sim, scene, get focus() { return focus; }, setFocus, cam, setWarp, togglePause, resetToDate, S, api, undo, redo, debris, composer, jump, get selection() { return selection; }, get pred() { return predShown; }, trip: { start: (id) => startTrip(id), get state() { return trip; }, lock: (id) => lockOn(id), scale: (i) => zoomToScale(i), get cosmos() { return cosmos; }, materialize: (id) => materialize(tripFind(id)) }, spawnCatalog: (id, rel) => { const b = spawnPreset(CATALOG.find((c) => c.id === id), rel || [0, 0, 0], [0, 0, 0]); afterStructureChange(); return b.id; }, get free() { return free; }, get walk() { return walk; }, walkSet: (o) => { if (walk) Object.assign(walk, o); }, get ground() { return ground; }, shipView: (x, y, z, rx, ry) => { shipGroup.position.set(x, y, z); if (free?.ship) { free.ship.fixView = [x, y, z, rx, ry]; } } };
+window.__solar = { renderer, get drive() { return drive; }, enterDrive: (...a) => enterDrive(...a), exitDrive: () => exitDrive(false), enterWalk: (la, lo, id) => enterWalk(la, lo, '', bodyById(id)), latLonAt: (x, y, id) => latLonAt(x, y, bodyById(id)), get terrQ() { return terrQ; }, camPos: () => camera.position.toArray(), get terrains() { return terrains; }, focusNow: (id, d) => { const b = sim.bodies.find((x) => x.id === id); focus = b; transition = null; cam.dist = cam.distT = d || b.radius * 4; buildInfo(); }, sim, scene, get focus() { return focus; }, setFocus, cam, setWarp, togglePause, resetToDate, S, api, undo, redo, debris, composer, jump, get selection() { return selection; }, get pred() { return predShown; }, trip: { start: (id) => startTrip(id), get state() { return trip; }, lock: (id) => lockOn(id), scale: (i) => zoomToScale(i), get cosmos() { return cosmos; }, materialize: (id) => materialize(tripFind(id)) }, spawnCatalog: (id, rel) => { const b = spawnPreset(CATALOG.find((c) => c.id === id), rel || [0, 0, 0], [0, 0, 0]); afterStructureChange(); return b.id; }, get free() { return free; }, get walk() { return walk; }, walkSet: (o) => { if (walk) Object.assign(walk, o); }, get ground() { return ground; }, shipView: (x, y, z, rx, ry) => { shipGroup.position.set(x, y, z); if (free?.ship) { free.ship.fixView = [x, y, z, rx, ry]; } } };
 // pre-compile the shaders used by collision fragments and flashes so the first impact does not hitch
 try {
   const warm = buildVisual({ id: 'frag_warm', gen: 1, radius: 1, color: '#c98a5a', GM: 1, def: { type: 'custom', procedural: { base: '#6b4a34', light: '#d8a070', dark: '#2a1a12', craters: 0.4 } } }, quality);
@@ -2848,6 +2848,16 @@ const SURF_LIGHT = {
   mars: { direct: 1, sky: [0.3, 0.2, 0.13], haze: [0.42, 0.28, 0.17], hazeK: 1 / 30, ls: 0.15, night: 0 },
   venus: { direct: 0, sky: [0.75, 0.42, 0.14], haze: [0.36, 0.2, 0.07], hazeK: 1 / 3, ls: 0, night: 1 },
 };
+// terrain quality adapts to the GPU: drops a step when frames get slow, climbs back when there is headroom
+const TERRAIN_Q = [{ shadow: 0, px: 2.5, split: 1.6 }, { shadow: 10, px: 1.6, split: 1.9 }, { shadow: 16, px: 1, split: 2.2 }];
+const terrQ = { lvl: 2, ft: 16, t: 0 };
+function adaptTerrainQuality(dt) {
+  if (!(dt > 0) || dt > 0.5) return;
+  terrQ.ft += (dt * 1000 - terrQ.ft) * 0.05; terrQ.t += dt;
+  if (terrQ.t < 3) return; // let it settle after each change
+  if (terrQ.ft > 26 && terrQ.lvl > 0) { terrQ.lvl--; terrQ.t = 0; }
+  else if (terrQ.ft < 11 && terrQ.lvl < 2) { terrQ.lvl++; terrQ.t = 0; }
+}
 const _srq = new THREE.Quaternion(), _srqi = new THREE.Quaternion(), _srv = new THREE.Vector3(), _srs = new THREE.Vector3();
 const SUN_GROUND = new THREE.Color(1.0, 0.96, 0.9); // sunlight as a camera on the ground sees it
 const surfSun = new THREE.DirectionalLight(0xffffff, 0); // shadows of rovers and rocks right around the camera
@@ -2867,7 +2877,9 @@ function updateTerrains(dt) {
     const R = sim.rad[b.index], alt = _srv.length() - R;
     const near = alt < R * 0.9 || walk?.body === b || drive?.body === b;
     if (near && !T) {
-      T = new PlanetTerrain(id, { ...b.def.terrainSrc, R: b.def.radius }, { maxAniso: renderer.capabilities.getMaxAnisotropy() });
+      const gm = b.vis.mesh.material?.map; // the globe already holds the same 8K colour map: share it (no second decode, half the video memory)
+      const share = gm && gm.image && (gm.image.currentSrc || gm.image.src || '').endsWith(b.def.terrainSrc.color.split('/').pop()) ? gm : null;
+      T = new PlanetTerrain(id, { ...b.def.terrainSrc, R: b.def.radius, colorTex: share }, { maxAniso: renderer.capabilities.getMaxAnisotropy() });
       terrains.set(id, T); scene.add(T.group);
     }
     if (!T) continue;
@@ -2888,11 +2900,13 @@ function updateTerrains(dt) {
     const U = T.uniforms, L = SURF_LIGHT[id];
     U.uSunB.value.copy(_srs); U.uDirect.value = L.direct; U.uSky.value.setRGB(...L.sky); U.uHaze.value.setRGB(...L.haze);
     U.uHazeK.value = L.hazeK * Math.exp(-Math.max(0, alt) / (id === 'venus' ? 15 : 11)); U.uLS.value = L.ls; U.uNight.value = L.night; U.uSkyDir.value = id === 'venus' ? 0.85 : 0.45; // Venus: all light comes down through the clouds, so slopes facing up are much brighter
-    U.uShadowQ.value = SET.terrainShadows === false ? 0 : 24;
+    const QL = TERRAIN_Q[terrQ.lvl];
+    U.uShadowQ.value = SET.terrainShadows === false ? 0 : QL.shadow; U.uPxBias.value = QL.px; T.splitK = QL.split;
     // sunlight on the ground is nearly white (the Sun's light in this app is tinted for the look from space): neutralise it near the surface
     { const P = STAR_LIGHTS.find((x) => x.intensity > 0) || surfSun, w = 1 - THREE.MathUtils.smoothstep(alt, 30, R * 0.4);
       U.uLightFix.value.setRGB(1 + (SUN_GROUND.r / Math.max(0.05, P.color.r) - 1) * w, 1 + (SUN_GROUND.g / Math.max(0.05, P.color.g) - 1) * w, 1 + (SUN_GROUND.b / Math.max(0.05, P.color.b) - 1) * w); }
     T.sunElev = Math.asin(Math.max(-1, Math.min(1, _srs.dot(camLocal) / camLocal.length()))) * 180 / Math.PI;
+    if (walk?.body === b || drive?.body === b || alt < R * 0.2) adaptTerrainQuality(dt);
     const n = T.update(camLocal, _srq, camera);
     T.group.visible = n > 0;
     b.vis.mesh.visible = !(n > 0 && T.complete);
@@ -3080,10 +3094,11 @@ function enterDrive(roverId, latD, lonD, headingD) {
   model.scale.setScalar(0.001); // -> km
   model.traverse((o) => { if (o.isMesh) { o.castShadow = true; o.receiveShadow = false; } });
   const holder = new THREE.Group(); holder.add(model); scene.add(holder);
+  const wheels = []; model.traverse((o) => { if (o.userData.wheel) wheels.push(o); });
   const tracks = new THREE.Group(); tracks.name = 'tracks';
   drive = { body: b, p, model: holder, lat: latD * DEG_, lon: lonD * DEG_, heading: (headingD || 0) * DEG_, speed: 0, pitch: 0, roll: 0, hc: null,
     camYaw: 0, camPitch: 0.22, camDist: 0.009, max: +($('drSpeed').value || 2), odo: 0, world: new THREE.Vector3(), up: new THREE.Vector3(),
-    tracks, trk: [[], []], trkMesh: [null, null], lastTrk: null, spec: DRIVE_MODELS[p.model] };
+    tracks, trk: [[], []], trkMesh: [null, null], lastTrk: null, spec: DRIVE_MODELS[p.model], wheels };
   setWarp(1);
   focus = b; transition = null; buildInfo();
   document.body.classList.add('driving');
@@ -3121,6 +3136,7 @@ function updateDrive(b, T, q, dt) {
   const turn = r * (d.max <= 0.05 ? 0.12 : 0.55 / (1 + Math.abs(d.speed) / 6));
   d.heading += turn * dt * (d.speed < -0.01 ? -1 : 1);
   const ds = d.speed * dt;
+  for (const w of d.wheels) w.rotation.z -= ds / w.userData.wheel; // rolling without slip (+x forward, axle along z)
   d.lat = Math.max(-1.5707, Math.min(1.5707, d.lat + Math.cos(d.heading) * ds / Rm));
   d.lon += Math.sin(d.heading) * ds / (Rm * Math.max(0.02, Math.cos(d.lat)));
   if (d.lon > Math.PI) d.lon -= 2 * Math.PI; if (d.lon < -Math.PI) d.lon += 2 * Math.PI;

@@ -161,9 +161,9 @@ vec3 tMat(vec3 tint, float grain, float n1, float n2) { return tint * (1.0 + gra
 vec3 surfaceMaterials(vec3 base, vec4 cls, float slope, float elev, float lat, float fresh, float rockC, float floorM,
                       vec3 pL, int mL, float pxm, inout float h, inout float rough) {
   // shared fine noises (periodic lattice, metres)
-  float n1 = pxm < 0.5 ? tNoise(pL / 0.25, 901, int(${PERIOD}.0 / 0.25) - 1) * (1.0 - tSmooth(0.25, 0.5, pxm)) : 0.0; // each fades out before it is skipped
-  float n2 = pxm < 4.0 ? tNoise(pL / 2.0, 902, int(${PERIOD}.0 / 2.0) - 1) * (1.0 - tSmooth(2.0, 4.0, pxm)) : 0.0;
-  float n3 = pxm < 30.0 ? tNoise(pL / 16.0, 903, int(${PERIOD}.0 / 16.0) - 1) * (1.0 - tSmooth(15.0, 30.0, pxm)) : 0.0;
+  float n1 = pxm < 0.12 ? tNoise(pL / 0.25, 901, int(${PERIOD}.0 / 0.25) - 1) * (1.0 - tSmooth(0.06, 0.12, pxm)) : 0.0; // each fades out before it is skipped
+  float n2 = pxm < 1.0 ? tNoise(pL / 2.0, 902, int(${PERIOD}.0 / 2.0) - 1) * (1.0 - tSmooth(0.5, 1.0, pxm)) : 0.0;
+  float n3 = pxm < 8.0 ? tNoise(pL / 16.0, 903, int(${PERIOD}.0 / 16.0) - 1) * (1.0 - tSmooth(4.0, 8.0, pxm)) : 0.0;
   float lum = dot(base, vec3(0.3, 0.55, 0.15));
   vec3 acc = vec3(0.0); float wsum = 0.0;
   #define ADD(wt, col) { float w_ = (wt); if (w_ > 0.001) { acc += w_ * (col); wsum += w_; } }
@@ -202,8 +202,8 @@ vec3 surfaceMaterials(vec3 base, vec4 cls, float slope, float elev, float lat, f
 #elif T_BODY == 3
   // ------------------------------------------------ Venus
   float roughF = cls.y, tess = cls.z, snow = cls.w;
-  vec2 cl = pxm < 3.0 ? tCells(pL / 2.0, 921, int(${PERIOD}.0 / 2.0 + 0.5) - 1) : vec2(0.5, 1.0);
-  float crack = (1.0 - tSmooth(0.0, 0.12, cl.y - cl.x)) * (1.0 - tSmooth(1.5, 3.0, pxm)); // fades out before the cells stop being evaluated
+  vec2 cl = pxm < 0.3 ? tCells(pL / 2.0, 921, int(${PERIOD}.0 / 2.0 + 0.5) - 1) : vec2(0.5, 1.0);
+  float crack = (1.0 - tSmooth(0.0, 0.12, cl.y - cl.x)) * (1.0 - tSmooth(0.12, 0.3, pxm)); // fades out while the crack is still wider than a pixel
   float plains = (1.0 - roughF) * (1.0 - tess);
   float soil = tSmooth(0.15, 0.55, n2 * 0.5 + n3 * 0.6) * plains;
   ADD(plains * (1.0 - soil), tMat(vec3(0.95, 0.93, 0.9), 0.08, n1, n2) * (1.0 - 0.45 * crack)); // 1 platy basalt slabs
@@ -222,10 +222,10 @@ vec3 surfaceMaterials(vec3 base, vec4 cls, float slope, float elev, float lat, f
   float steep = tSmooth(0.32, 0.6, slope);
   float bare = (1.0 - dust) * (1.0 - sand) * (1.0 - ice);
   ADD(dust * (1.0 - steep) * (1.0 - ice), tMat(vec3(1.05, 0.95, 0.86), 0.04, n1, n2)); // 1 dust mantle
-  float rip = pxm < 2.0 ? tRipples(pL, vAbs, 1.0, -1, 3) * (1.0 - tSmooth(1.0, 2.0, pxm)) : 0.0;
+  float rip = pxm < 2.0 ? tRipples(pL, vAbs, 1.0, max(-1, int(ceil(log2(pxm * 3.0)))), 3) * (1.0 - tSmooth(1.0, 2.0, pxm)) : 0.0;
   ADD(sand * (1.0 - ice), tMat(vec3(0.82, 0.82, 0.84), 0.05, n1, n2) * (1.0 + 0.6 * rip)); // 2 dark basaltic sand
-  vec2 cl = pxm < 2.0 ? tCells(pL, 931, int(${PERIOD}.0 + 0.5) - 1) : vec2(0.5, 1.0);
-  float crack = (1.0 - tSmooth(0.0, 0.08, cl.y - cl.x)) * (1.0 - tSmooth(1.0, 2.0, pxm));
+  vec2 cl = pxm < 0.12 ? tCells(pL, 931, int(${PERIOD}.0 + 0.5) - 1) : vec2(0.5, 1.0);
+  float crack = (1.0 - tSmooth(0.0, 0.08, cl.y - cl.x)) * (1.0 - tSmooth(0.05, 0.12, pxm));
   float crust = bare * (1.0 - steep) * tSmooth(-0.2, 0.3, n3);
   ADD(crust, tMat(vec3(1.02, 0.97, 0.92), 0.05, n1, n2) * (1.0 - 0.3 * crack));        // 3 duricrust plates
   h -= crust * crack * 0.025;
@@ -254,13 +254,13 @@ function terrainMaterial(body, color, aux, uniforms) {
   m.onBeforeCompile = (sh) => {
     Object.assign(sh.uniforms, uniforms);
     sh.vertexShader = sh.vertexShader
-      .replace('#include <common>', '#include <common>\nattribute vec3 aLoc; attribute vec3 aAbs; attribute vec2 aInfo;\nvarying vec3 vLoc; varying vec3 vAbs; varying vec2 vInfo; varying vec3 vNB; varying float vSkirt;')
-      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvLoc = aLoc; vAbs = aAbs; vInfo = vec2(abs(aInfo.x), aInfo.y); vSkirt = aInfo.x < 0.0 ? 1.0 : 0.0; vNB = normal;');
+      .replace('#include <common>', '#include <common>\nattribute vec3 aLoc; attribute vec3 aAbs; attribute vec2 aInfo; attribute vec2 aMorph;\nvarying vec3 vLoc; varying vec3 vAbs; varying vec2 vInfo; varying vec3 vNB; varying float vSkirt;')
+      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvLoc = aLoc; vAbs = aAbs; vInfo = vec2(abs(aInfo.x), aInfo.y); vSkirt = aInfo.x < 0.0 ? 1.0 : 0.0; vNB = normal;\nif (aMorph.y > 0.0) { float tMd = length((modelMatrix * vec4(transformed, 1.0)).xyz - cameraPosition); transformed -= normalize(aAbs) * aMorph.x * smoothstep(0.6, 0.95, tMd / aMorph.y); } // geomorph: the finest octave of the mesh grows in as the camera nears, so nothing pops');
     sh.fragmentShader = sh.fragmentShader
       .replace('#include <common>', `#include <common>
 uniform sampler2D uAux; uniform sampler2D uDem; uniform vec3 uDemP; uniform float uR; uniform vec3 uSunB;
 uniform float uDetail; uniform float uShadowQ; uniform float uDirect; uniform vec3 uSky; uniform vec3 uHaze; uniform float uHazeK;
-uniform vec3 uLightFix; uniform float uSkyDir; uniform float uLS; uniform float uTexelM; uniform float uNight; uniform mat3 uBodyToView;
+uniform vec3 uLightFix; uniform float uSkyDir; uniform float uPxBias; uniform float uLS; uniform float uTexelM; uniform float uNight; uniform mat3 uBodyToView;
 varying vec3 vLoc; varying vec3 vAbs; varying vec2 vInfo; varying vec3 vNB; varying float vSkirt;
 ${DETAIL_GLSL}
 ${MATERIALS_GLSL}
@@ -310,9 +310,10 @@ vec3 tDetailNormal(vec3 surfPos, vec3 n, float h) {
   float tPx = max(1e-3, min(length(dFdx(vLoc)), length(dFdy(vLoc))));
   float tPxMax = max(length(dFdx(vLoc)), length(dFdy(vLoc)));
   float tH = 0.0, tFresh = 0.0, tRockC = 0.0, tFloor = 0.0, tRough = 1.0;
-  tPxG = sqrt(tPx * tPxMax); // between the two footprints: grazing views keep detail along the view without aliasing across it
+  // footprint for detail: close to the coarser direction, so nothing finer than a pixel is drawn (no shimmer when the view moves)
+  tPxG = max(1e-3, mix(sqrt(tPx * tPxMax), tPxMax, 0.6)) * uPxBias; // uPxBias > 1 on slower GPUs: fewer octaves per pixel
   int kTop = min(int(round(log2(vInfo.x))) - 1, T_KMAX);
-  int kLo = max(${K_MIN}, int(ceil(log2(tPx * 2.0))));
+  int kLo = max(${K_MIN}, int(ceil(log2(tPxG * 2.5))));
   if (uDetail > 0.0) {
     for (int k = 12; k >= ${K_MIN}; k--) {
       if (k > kTop) continue;
@@ -321,7 +322,7 @@ vec3 tDetailNormal(vec3 surfPos, vec3 n, float h) {
       bool fine = lam <= ${FINE_MAX}.0;
       vec3 p = fine ? vLoc / lam : vAbs / lam;
       int m = fine ? int(${PERIOD}.0 / lam + 0.5) - 1 : -1;
-      float fadeIn = smoothstep(tPx * 2.0, tPx * 5.0, lam);
+      float fadeIn = smoothstep(tPxG * 2.5, tPxG * 6.0, lam);
       tH += fadeIn * tOctave(p, k, lam, m, tCls, tFresh, tRockC, tFloor);
     }
     #if T_BODY == 4
@@ -332,7 +333,7 @@ vec3 tDetailNormal(vec3 surfPos, vec3 n, float h) {
   float tNear = 1.0 - smoothstep(uTexelM * 0.08, uTexelM * 0.8, tPxMax);
   if (tNear > 0.0 && uDetail > 0.0) {
     float hm = 0.0;
-    vec3 tMod = surfaceMaterials(diffuseColor.rgb, tCls, tSlope, vInfo.y, tLat, tFresh, tRockC, tFloor, vLoc, 0, tPx, hm, tRough);
+    vec3 tMod = surfaceMaterials(diffuseColor.rgb, tCls, tSlope, vInfo.y, tLat, tFresh, tRockC, tFloor, vLoc, 0, tPxG, hm, tRough);
     diffuseColor.rgb *= mix(vec3(1.0), tMod, tNear);
     tH += hm * tNear;
   }`)
@@ -382,7 +383,7 @@ export class PlanetTerrain {
       uAux: { value: this.aux }, uDem: { value: null }, uDemP: { value: new THREE.Vector3(0, 0.001, 1) }, uR: { value: this.R },
       uSunB: { value: new THREE.Vector3(1, 0, 0) }, uDetail: { value: 1 }, uShadowQ: { value: 22 }, uDirect: { value: 1 },
       uSky: { value: new THREE.Color(0, 0, 0) }, uHaze: { value: new THREE.Color(0, 0, 0) }, uHazeK: { value: 0 },
-      uLS: { value: 0 }, uLightFix: { value: new THREE.Color(1, 1, 1) }, uSkyDir: { value: 0.45 }, uTexelM: { value: 2 * Math.PI * this.R * 1000 / 8192 }, uNight: { value: 0 }, uBodyToView: { value: new THREE.Matrix3() },
+      uLS: { value: 0 }, uLightFix: { value: new THREE.Color(1, 1, 1) }, uSkyDir: { value: 0.45 }, uPxBias: { value: 1 }, uTexelM: { value: 2 * Math.PI * this.R * 1000 / 8192 }, uNight: { value: 0 }, uBodyToView: { value: new THREE.Matrix3() },
     };
     this.material = terrainMaterial(body, this.color, this.aux, this.uniforms);
     const idx = [];
@@ -448,6 +449,7 @@ export class PlanetTerrain {
     g.setAttribute('aLoc', new THREE.BufferAttribute(m.loc, 3));
     g.setAttribute('aAbs', new THREE.BufferAttribute(m.abs, 3));
     g.setAttribute('aInfo', new THREE.BufferAttribute(m.info, 2));
+    g.setAttribute('aMorph', new THREE.BufferAttribute(m.morph, 2));
     g.setIndex(this.index);
     g.computeBoundingSphere();
     const mesh = new THREE.Mesh(g, this.material);
@@ -498,6 +500,11 @@ export class PlanetTerrain {
         const kids = [[2 * x, 2 * y], [2 * x + 1, 2 * y], [2 * x, 2 * y + 1], [2 * x + 1, 2 * y + 1]].map(([a, b]) => this._node(f, L + 1, a, b));
         for (const c of kids) { c.used = this.frame; if (c.state === 'new') { c.d = dist; want.push(c); } }
         if (kids.every((c) => c.state === 'ok')) { for (const c of kids) visit(f, L + 1, c.x, c.y); return; }
+      } else if (L < this.maxLevel && dist < size * this.splitK * 1.6 && this.inflight < this.maxInflight) {
+        // build the next level a little ahead of the camera, so it is ready before it is needed
+        for (const [a, b] of [[2 * x, 2 * y], [2 * x + 1, 2 * y], [2 * x, 2 * y + 1], [2 * x + 1, 2 * y + 1]]) {
+          const c = this._node(f, L + 1, a, b); c.used = this.frame; if (c.state === 'new') { c.d = dist * 1.6; want.push(c); }
+        }
       }
       if (t.state === 'ok') shown.push(t);
     };
@@ -512,7 +519,7 @@ export class PlanetTerrain {
         if (this.inflight >= this.maxInflight) break;
         if (t.state !== 'new') continue;
         t.state = 'loading'; this.inflight++;
-        this.worker.postMessage({ type: 'build', id: t.k, face: t.f, level: t.L, x: t.x, y: t.y, N });
+        this.worker.postMessage({ type: 'build', id: t.k, face: t.f, level: t.L, x: t.x, y: t.y, N, morphD: t.L > 0 ? 2 * this.R * Math.PI / 2 / 2 ** t.L * this.splitK : 0 }); // shown from size*splitK (then it splits) out to twice that (then its parent takes over)
       }
     }
     if (this.nodes.size > 2500) {

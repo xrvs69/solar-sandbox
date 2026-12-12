@@ -181,10 +181,11 @@ export class TerrainFn {
   // procedural relief in metres at a point on the sphere (metres, body-fixed) for octaves kMin..kMax
   detail(x, y, z, kMin, cls) {
     const B = this.B;
-    let h = 0;
+    let h = 0; this.lastFine = 0;
     for (let k = B.kMax; k >= kMin; k--) {
       const lam = 2 ** k, fine = lam <= FINE_MAX, m = fine ? Math.round(PERIOD / lam) - 1 : -1;
-      h += octave(x / lam, y / lam, z / lam, k, lam, m, cls, B, this.body);
+      const o = octave(x / lam, y / lam, z / lam, k, lam, m, cls, B, this.body);
+      h += o; if (k === kMin) this.lastFine = o; // the finest octave alone: chunks fade it in with distance (no popping)
     }
     if (this.body === 'mars' && kMin <= 3 && cls[2] > 0.02) h += ripples(x, y, z, cls[2], Math.max(kMin, -1));
     return h;

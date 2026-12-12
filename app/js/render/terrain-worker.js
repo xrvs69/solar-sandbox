@@ -16,7 +16,7 @@ function build(msg) {
   const kSplit = Math.ceil(Math.log2(Math.max(2 * spacing, 1e-3)));
   const kMin = Math.max(kSplit, -4);
   const G = N + 3; // grid with one extra ring for normals
-  const px = new Float64Array(G * G * 3), hs = new Float32Array(G * G), dirs = new Float64Array(G * G * 3);
+  const px = new Float64Array(G * G * 3), hs = new Float32Array(G * G), fn = new Float32Array(G * G), dirs = new Float64Array(G * G * 3);
   const cls = [0, 0, 0, 0];
   for (let j = 0; j < G; j++) for (let i = 0; i < G; i++) {
     const s = -1 + 2 * (x + (i - 1) / N) / n, t = -1 + 2 * (y + (j - 1) / N) / n;
@@ -26,14 +26,17 @@ function build(msg) {
     const lat = Math.asin(Math.max(-1, Math.min(1, cy))), lon = Math.atan2(-cz, cx);
     T.classesAt(lat, lon, cls);
     let h = T.demKm(lat, lon) * T.exag;
-    if (kMin <= B.kMax) h += T.detail(cx * Rm, cy * Rm, cz * Rm, kMin, cls) / 1000;
+    let fine = 0;
+    if (kMin <= B.kMax) { h += T.detail(cx * Rm, cy * Rm, cz * Rm, kMin, cls) / 1000; fine = T.lastFine / 1000; }
     const k = j * G + i, r = T.R + h;
+    fn[k] = fine;
     hs[k] = h; dirs[k * 3] = cx; dirs[k * 3 + 1] = cy; dirs[k * 3 + 2] = cz;
     px[k * 3] = cx * r; px[k * 3 + 1] = cy * r; px[k * 3 + 2] = cz * r;
   }
   const W1 = N + 1, nv = W1 * W1, ns = 4 * W1, total = nv + ns;
   const pos = new Float32Array(total * 3), nrm = new Float32Array(total * 3), uv = new Float32Array(total * 2);
-  const loc = new Float32Array(total * 3), abs = new Float32Array(total * 3), info = new Float32Array(total * 2);
+  const loc = new Float32Array(total * 3), abs = new Float32Array(total * 3), info = new Float32Array(total * 2), morph = new Float32Array(total * 2);
+  const morphD = msg.morphD || 0; // camera distance (km) at which this chunk gives way to its parent
   const ck = (Math.floor(G / 2)) * G + Math.floor(G / 2);
   const C = [px[ck * 3], px[ck * 3 + 1], px[ck * 3 + 2]];
   const Cs = [dirs[ck * 3] * Rm, dirs[ck * 3 + 1] * Rm, dirs[ck * 3 + 2] * Rm];
@@ -52,7 +55,7 @@ function build(msg) {
     let lon = Math.atan2(-dz, dx);
     while (lon - lon0 > Math.PI) lon -= 2 * Math.PI; while (lon - lon0 < -Math.PI) lon += 2 * Math.PI; // no wrap inside a chunk
     uv[v * 2] = lon / (2 * Math.PI) + 0.5; uv[v * 2 + 1] = 0.5 + Math.asin(Math.max(-1, Math.min(1, dy))) / Math.PI;
-    info[v * 2] = lam; info[v * 2 + 1] = hs[k];
+    info[v * 2] = lam; info[v * 2 + 1] = hs[k]; morph[v * 2] = fn[k]; morph[v * 2 + 1] = morphD;
   };
   const normalAt = (v, i, j) => { // grid index of the interior vertex (i, j in 1..N+1)
     const k = j * G + i, l = k - 1, r = k + 1, d = k - G, u = k + G;
@@ -79,7 +82,7 @@ function build(msg) {
     const src = j * W1 + i; nrm[v * 3] = nrm[src * 3]; nrm[v * 3 + 1] = nrm[src * 3 + 1]; nrm[v * 3 + 2] = nrm[src * 3 + 2];
   }
   // corner heights for the main thread's level-of-detail test (km, relative to the centre)
-  return { type: 'chunk', id, center: C, minH, maxH, kSplit, pos, nrm, uv, loc, abs, info };
+  return { type: 'chunk', id, center: C, minH, maxH, kSplit, pos, nrm, uv, loc, abs, info, morph };
 }
 
 let busy = false;
@@ -91,7 +94,7 @@ function pump() { // one chunk per task, so new messages are seen between chunks
     const m = queue.shift();
     if (m && !m.cancelled) {
       const out = build(m);
-      postMessage(out, [out.pos.buffer, out.nrm.buffer, out.uv.buffer, out.loc.buffer, out.abs.buffer, out.info.buffer]);
+      postMessage(out, [out.pos.buffer, out.nrm.buffer, out.uv.buffer, out.loc.buffer, out.abs.buffer, out.info.buffer, out.morph.buffer]);
     }
     pump();
   }, 0);
