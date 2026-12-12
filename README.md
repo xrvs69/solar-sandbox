@@ -12,7 +12,9 @@ Pobierz z zakładki Releases **jeden plik** `SolarSandbox-Setup-<wersja>.exe` i 
 Jeśli Windows pokaże „System Windows ochronił ten komputer”, kliknij **Więcej informacji → Uruchom mimo to** (instalator nie jest podpisany certyfikatem).
 Instalacja nie wymaga uprawnień administratora, trafia do `%LOCALAPPDATA%\Programs\Solar Sandbox`, tworzy skróty na pulpicie i w menu Start oraz pozycję w „Aplikacje i funkcje” (odinstalowanie). Zapisane symulacje i ustawienia zostają przy aktualizacji.
 
-Zapasowo: `SolarSandbox-win64.zip` + `Install-SolarSandbox.bat` w tym samym folderze.
+Zapasowo: `Install-SolarSandbox.bat` (z `build/release/`) w jednym folderze z `SolarSandbox-win64.zip` albo z częściami `SolarSandbox-win64.zip.part00..partNN`. Jeśli zamiast gotowej aplikacji obok leży zip ze źródłami (`solar-sandbox-src.zip`), skrypt sam ją zbuduje (wymaga Node.js 18+). Ten sam plik pod nazwą `Zbuduj-i-uruchom.bat` służy do budowania ze źródeł.
+
+Po każdej zmianie w plikach `.bat`: `python3 tools/lint-bat.py build/release/*.bat` (sprawdza CRLF i błędy typu „... was unexpected at this time.”, których bez Windowsa nie da się wyłapać uruchomieniem).
 
 ## Budowanie
 Ze źródeł: `npm install` i `npm start`.

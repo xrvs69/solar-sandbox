@@ -6,7 +6,7 @@
   "main": "main.js",
   "scripts": {
     "start": "electron .",
-    "pack:win": "electron-packager . \"Solar Sandbox\" --platform=win32 --arch=x64 --out=dist --overwrite --icon=build/icon.ico --ignore=^/dist --ignore=^/tools --ignore=^/build --ignore=^/node_modules --ignore=\\.zip$"
+    "pack:win": "electron-packager . \"Solar Sandbox\" --platform=win32 --arch=x64 --out=dist --overwrite --no-asar --icon=build/icon.ico --ignore=^/dist --ignore=^/tools --ignore=^/build --ignore=^/node_modules --ignore=\\.zip$ --ignore=\\.bat$"
   },
   "dependencies": {
     "three": "0.170.0",
@@ -14,6 +14,6 @@
   },
   "devDependencies": {
     "electron": "38.4.0",
-    "@electron/packager": "18.3.6"
+    "@electron/packager": "20.3.1"
   }
 }
