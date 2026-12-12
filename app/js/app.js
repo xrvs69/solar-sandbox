@@ -5,7 +5,7 @@ import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import { BODIES, PRESETS, AU, G, schwarzschild, SUN_GM, L_SUN, HD_FILES } from './data.js';
-import { initialStates, poleFrame, rotationAt, daysSinceJ2000 } from './ephemeris.js';
+import { initialStates, poleFrame, rotationAt, daysSinceJ2000, moonRotationAt } from './ephemeris.js';
 import { Simulation, Debris, orbitalElements } from './physics.js';
 import { add, sub, scale, cross, norm, len, dot, toThree } from './vec.js';
 import { buildVisual, disposeVisual, upgradeSurface, buildSky, buildFlare, glowTexture, HD, clearTexCache, setMaxAniso, ultraSphere, SPHERE_HI, terrainHeightAt } from './render/visuals.js';
@@ -37,7 +37,7 @@ let probePathT = -Infinity;
 const DEG_ = Math.PI / 180, roverTracks = new Map();
 const terrains = new Map(); // body id -> PlanetTerrain (render/terrain.js), built when the camera comes close
 let drive = null; // the rover being driven on Mars, see enterDrive
-let daySky = 0, surfExpo = 1; // 0..1 while standing under a sunlit atmosphere: orbits, belts and paths are hidden then
+let overcast = 0, daySky = 0, surfExpo = 1; // 0..1 while standing under a sunlit atmosphere: orbits, belts and paths are hidden then
 const _sa = new THREE.Vector3(), _sb = new THREE.Vector3(), _sc = new THREE.Vector3(), _sm = new THREE.Matrix4();
 function bodyById(id) { return sim.bodies.find((b) => b.id === id); }
 for (const p of PROBES) CATALOG.push({ id: 'cat_probe_' + p.id, cat: 'probe', probe: p.id, model: p.model, name: p.name, GM: p.GM, radius: p.size, color: p.color,
@@ -1925,6 +1925,12 @@ function updateVisuals(frame, dtReal, tSec) {
   const labelBoxes = [];
   if (frame % 20 === 0) computePrimaries();
   mainStar = brightestStarFor(focus.index) || sim.bodies.find((b) => b.star);
+  // below Venus' cloud deck (~48-70 km) the Sun is never seen, only an even orange overcast
+  const venB = bodyById('venus');
+  overcast = venB && venB.vis && !venB.hidden ? 1 - THREE.MathUtils.smoothstep(camera.position.distanceTo(venB.vis.group.position) - sim.rad[venB.index], 48, 70) : 0;
+  // standing on a world (not Earth, which has its own ground sky): the Sun is a small dazzling disc, not a big glow
+  const onGround = (walk && walk.body.id !== 'earth') || !!drive;
+  flareGround = onGround;
   const bhs = [], lit = [];
 
   for (const b of sim.bodies) {
@@ -1949,6 +1955,17 @@ function updateVisuals(frame, dtReal, tSec) {
       const rr = sub(sim.pos(j), sim.pos(i)), vv = sub(sim.vel(i), sim.vel(j));
       P = norm(cross(scale(rr, -1), vv));
       PM = norm(sub(rr, scale(P, dot(rr, P))));
+      // our Moon on its real orbit turns as the real one does (IAU model, with libration); pushed off its orbit it
+      // falls back to facing its planet, blended over 40 000 km so it never snaps
+      if (b.def.id === 'moon' && b.primary.def.id === 'earth') {
+        const w = 1 - THREE.MathUtils.smoothstep(Math.max(0, Math.abs(len(rr) - 384400) - 36000), 0, 40000);
+        if (w > 0) {
+          const m = moonRotationAt(days);
+          P = norm(add(scale(P, 1 - w), scale(m.P, w)));
+          const pm = add(scale(PM, 1 - w), scale(m.PM, w));
+          PM = norm(sub(pm, scale(P, dot(pm, P))));
+        }
+      }
     } else {
       const ang = (days * 2 * Math.PI) % (2 * Math.PI);
       P = [0, 0, 1]; PM = [Math.cos(ang), Math.sin(ang), 0];
@@ -2017,12 +2034,13 @@ function updateVisuals(frame, dtReal, tSec) {
       const Lsun = (R / 695700) ** 2 * ((b.def.teff || (b.def.id === 'sun' ? 5772 : 5772)) / 5772) ** 4;
       const lg = Math.log10(Math.max(1e-40, Lsun / (camDistB / AU) ** 2)); // flux relative to the Sun seen from Earth
       const gf = lg >= -3 ? 1 : Math.max(0.03, 1 + (lg + 3) * 0.1);
-      const s = Math.max(R * 5, camDistB * 0.03 * gf);
+      const s = onGround ? R * 3.2 : Math.max(R * 5, camDistB * 0.03 * gf);
       v.glow.scale.set(s, s, 1);
+      v.mesh.visible = overcast < 0.98;
       v.glowFar = THREE.MathUtils.smoothstep(lg, -18, -13);
       if (v.light) lit.push([v.light, lg, v]);
       if (v.beams) { const L = Math.max(R * 4000, camDistB * 0.35); v.beams.scale.setScalar(L); v.beams.rotation.y = tSec * (v.beamKind === 'magnetar' ? 1.2 : 4.0); }
-      const sv = sunOcclusion(b);
+      const sv = sunOcclusion(b) * (1 - overcast);
       v.sunVis = sv;
       v.glow.material.opacity = (0.04 + 0.96 * sv * sv) * v.glowFar;
     } else if (b.blackHole) {
@@ -2058,6 +2076,7 @@ function updateVisuals(frame, dtReal, tSec) {
           v.atm.material.side = inside ? THREE.BackSide : THREE.FrontSide;
           v.atm.scale.setScalar(R * au.uAtm.value);
           au.uVis.value = inside && S.shadows ? 0.02 + 0.98 * sunOcclusion(star, b) : 1;
+          if (au.uOvercast) au.uOvercast.value = b.id === 'venus' ? overcast : 0;
         }
       } else if (v.atm) v.atm.visible = false;
       if (v.terrain) {
@@ -2166,7 +2185,8 @@ function updateVisuals(frame, dtReal, tSec) {
     }
   }
   const sbody = walk?.body || drive?.body, sT = sbody && terrains.get(sbody.id);
-  if (sT && sT.sunElev != null && !(sbody.vis?.atm)) day = Math.max(day, 0.75 * THREE.MathUtils.smoothstep(sT.sunElev, -1, 4)); // airless day: the glare of the ground hides faint stars
+  if (sT && sT.sunElev != null && !(sbody.vis?.atm)) day = Math.max(day, 0.9 * THREE.MathUtils.smoothstep(sT.sunElev, -1, 4)); // airless day: the glare of the ground hides faint stars
+  day = Math.max(day, overcast); // no stars through Venus' clouds, day or night
   daySky = (walk || drive) ? day : 0;
   const sb = +$('starBright').value * (1 - 0.97 * day) * (1 - 0.6 * glare) * cosmosSky;
   if (stars) stars.material.uniforms.uBright.value = sb;
@@ -2210,7 +2230,7 @@ function sunOcclusion(star, exclude = null, from = camera.position) {
   }
   return vis;
 }
-let flareI = 0, glare = 0;
+let flareI = 0, glare = 0, flareGround = false;
 function updateFlare(dtReal) {
   const star = mainStar;
   let target = 0, x = 0, y = 0;
@@ -2233,10 +2253,14 @@ function updateFlare(dtReal) {
   glare = flareI;
   flare.visible = flareI > 0.005;
   if (!flare.visible) return;
+  // seen from the ground the glare around the Sun hugs its real disc (0.35 deg from Mars, 1.2 deg from Mercury)
+  // instead of a fixed blob a fifth of the screen wide
+  const sunDisc = flareGround && star ? 2 * sim.rad[star.index] / camera.position.distanceTo(star.vis.group.position) / Math.tan(THREE.MathUtils.degToRad(camera.fov / 2)) : 0;
   for (const s of flare.children) {
     const { t, sx, sy, base } = s.userData;
     s.position.set(x * (1 - t), y * (1 - t), 0);
-    s.scale.set(sx, sy, 1);
+    if (flareGround && t === 0 && sx === sy) s.scale.set(sunDisc * 3, sunDisc * 3, 1);
+    else s.scale.set(sx, sy, 1);
     s.material.color.copy(base).multiplyScalar(flareI * (t === 0 ? 1.0 : 0.16));
   }
 }
@@ -2568,7 +2592,7 @@ applyOpts();
 updateUndoButtons();
 initHD();
 $('driveBtn').onclick = () => { if (focus?.def?.probe) enterDrive(focus.def.probe); };
-window.__solar = { renderer, get drive() { return drive; }, enterDrive: (...a) => enterDrive(...a), exitDrive: () => exitDrive(false), enterWalk: (la, lo, id) => enterWalk(la, lo, '', bodyById(id)), latLonAt: (x, y, id) => latLonAt(x, y, bodyById(id)), get terrQ() { return terrQ; }, camPos: () => camera.position.toArray(), get terrains() { return terrains; }, focusNow: (id, d) => { const b = sim.bodies.find((x) => x.id === id); focus = b; transition = null; cam.dist = cam.distT = d || b.radius * 4; buildInfo(); }, sim, scene, get focus() { return focus; }, setFocus, cam, setWarp, togglePause, resetToDate, S, api, undo, redo, debris, composer, jump, get selection() { return selection; }, get pred() { return predShown; }, trip: { start: (id) => startTrip(id), get state() { return trip; }, lock: (id) => lockOn(id), scale: (i) => zoomToScale(i), get cosmos() { return cosmos; }, materialize: (id) => materialize(tripFind(id)) }, spawnCatalog: (id, rel) => { const b = spawnPreset(CATALOG.find((c) => c.id === id), rel || [0, 0, 0], [0, 0, 0]); afterStructureChange(); return b.id; }, get free() { return free; }, get walk() { return walk; }, walkSet: (o) => { if (walk) Object.assign(walk, o); }, get ground() { return ground; }, shipView: (x, y, z, rx, ry) => { shipGroup.position.set(x, y, z); if (free?.ship) { free.ship.fixView = [x, y, z, rx, ry]; } } };
+window.__solar = { renderer, camera, get drive() { return drive; }, enterDrive: (...a) => enterDrive(...a), exitDrive: () => exitDrive(false), enterWalk: (la, lo, id) => enterWalk(la, lo, '', bodyById(id)), latLonAt: (x, y, id) => latLonAt(x, y, bodyById(id)), get terrQ() { return terrQ; }, camPos: () => camera.position.toArray(), get terrains() { return terrains; }, focusNow: (id, d) => { const b = sim.bodies.find((x) => x.id === id); focus = b; transition = null; cam.dist = cam.distT = d || b.radius * 4; buildInfo(); }, sim, scene, get focus() { return focus; }, setFocus, cam, setWarp, togglePause, resetToDate, S, api, undo, redo, debris, composer, jump, get selection() { return selection; }, get pred() { return predShown; }, trip: { start: (id) => startTrip(id), get state() { return trip; }, lock: (id) => lockOn(id), scale: (i) => zoomToScale(i), get cosmos() { return cosmos; }, materialize: (id) => materialize(tripFind(id)) }, spawnCatalog: (id, rel) => { const b = spawnPreset(CATALOG.find((c) => c.id === id), rel || [0, 0, 0], [0, 0, 0]); afterStructureChange(); return b.id; }, get free() { return free; }, get walk() { return walk; }, walkSet: (o) => { if (walk) Object.assign(walk, o); }, get ground() { return ground; }, shipView: (x, y, z, rx, ry) => { shipGroup.position.set(x, y, z); if (free?.ship) { free.ship.fixView = [x, y, z, rx, ry]; } } };
 // pre-compile the shaders used by collision fragments and flashes so the first impact does not hitch
 try {
   const warm = buildVisual({ id: 'frag_warm', gen: 1, radius: 1, color: '#c98a5a', GM: 1, def: { type: 'custom', procedural: { base: '#6b4a34', light: '#d8a070', dark: '#2a1a12', craters: 0.4 } } }, quality);

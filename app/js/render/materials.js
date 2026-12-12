@@ -188,12 +188,20 @@ export function patchPlanetMaterial(mat, opts = {}) {
 export function atmosphereMaterial(p, R) {
   const toR = R * 1000; // per-metre coefficients -> per planet radius
   const atmR = 1 + p.height / R;
+  const v3 = (x, d) => x == null ? new THREE.Vector3(d, d, d) : Array.isArray(x) ? new THREE.Vector3(...x) : new THREE.Vector3(x, x, x);
+  // aerosols per colour channel: scattering, extinction (dust that absorbs blue: Mars), broad phase g, plus a narrow
+  // forward lobe (gp, weight kp: the bluish aureole around the Sun on Mars) and a flat term standing in for
+  // multiple scattering, which lights a thick dusty sky far from the Sun
+  const bm = v3(p.mie, 0).multiplyScalar(toR), be = p.mieExt != null ? v3(p.mieExt, 0).multiplyScalar(toR) : bm.clone().multiplyScalar(1.1);
   return new THREE.ShaderMaterial({
     uniforms: {
       uCam: { value: new THREE.Vector3() }, uSun: { value: new THREE.Vector3(1, 0, 0) },
       uAtm: { value: atmR }, uHr: { value: p.Hr / R }, uHm: { value: p.Hm / R },
-      uBR: { value: new THREE.Vector3(...p.rayleigh).multiplyScalar(toR) }, uBM: { value: p.mie * toR },
-      uG: { value: p.g }, uI: { value: p.sun }, uVis: { value: 1 },
+      uBR: { value: new THREE.Vector3(...p.rayleigh).multiplyScalar(toR) }, uBM: { value: bm },
+      uBE: { value: be }, uG: { value: v3(p.g, 0.7) }, uGP: { value: p.gp ?? 0.9 }, uKP: { value: v3(p.kp, 0) }, uMS: { value: v3(p.ms, 0) },
+      uI: { value: p.sun }, uVis: { value: 1 },
+      // under a cloud deck (Venus below ~50 km) no direct sunlight gets through: an even, orange overcast instead
+      uOvercast: { value: 0 }, uOvC: { value: v3(p.overcast, 0) },
     },
     vertexShader: /* glsl */`
       #include <common>
@@ -208,7 +216,7 @@ export function atmosphereMaterial(p, R) {
     fragmentShader: /* glsl */`
       #include <common>
       #include <logdepthbuf_pars_fragment>
-      uniform vec3 uCam; uniform vec3 uSun; uniform float uAtm, uHr, uHm, uBM, uG, uI, uVis; uniform vec3 uBR;
+      uniform vec3 uCam; uniform vec3 uSun; uniform float uAtm, uHr, uHm, uI, uVis, uGP, uOvercast; uniform vec3 uBR, uBM, uBE, uG, uKP, uMS, uOvC;
       varying vec3 vRay;
       vec2 rs(vec3 o, vec3 d, float r) {
         float b = dot(o, d), c = dot(o, o) - r * r, h = b * b - c;
@@ -230,6 +238,11 @@ export function atmosphereMaterial(p, R) {
           vec3 p = ro + rd * (t0 + ds * (float(i) + 0.5));
           float h = length(p) - 1.0;
           float dR = exp(-h / uHr) * ds, dM = exp(-h / uHm) * ds;
+          // light scattered inside this step, integrated exactly over the step: a thick atmosphere (Mars dust,
+          // Venus) sampled in 16 steps no longer loses most of its light to the step's own extinction
+          vec3 seg = uBR * dR + uBE * dM;
+          vec3 fseg = mix(1.0 - 0.5 * seg, (1.0 - exp(-seg)) / max(seg, vec3(1e-9)), step(vec3(1e-4), seg));
+          float oR0 = oR, oM0 = oM;
           oR += dR; oM += dM;
           vec2 tl = rs(p, uSun, 1.0);
           if (tl.x > 0.0 && tl.x < tl.y) continue; // in planet shadow
@@ -239,15 +252,23 @@ export function atmosphereMaterial(p, R) {
             float hq = max(length(q) - 1.0, 0.0);
             lR += exp(-hq / uHr) * dl; lM += exp(-hq / uHm) * dl;
           }
-          vec3 tau = uBR * (oR + lR) + uBM * 1.1 * (oM + lM);
-          vec3 att = exp(-tau);
+          vec3 tau = uBR * (oR0 + lR) + uBE * (oM0 + lM);
+          vec3 att = exp(-tau) * fseg;
           sR += dR * att; sM += dM * att;
         }
         float mu = dot(rd, uSun);
         float pR = 3.0 / (16.0 * PI) * (1.0 + mu * mu);
-        float g2 = uG * uG;
-        float pM = 3.0 / (8.0 * PI) * ((1.0 - g2) * (1.0 + mu * mu)) / ((2.0 + g2) * pow(1.0 + g2 - 2.0 * uG * mu, 1.5));
+        vec3 g2 = uG * uG;
+        vec3 pM = 3.0 / (8.0 * PI) * ((1.0 - g2) * (1.0 + mu * mu)) / ((2.0 + g2) * pow(1.0 + g2 - 2.0 * uG * mu, vec3(1.5)));
+        float gp2 = uGP * uGP, pP = (1.0 - gp2) / (4.0 * PI * pow(1.0 + gp2 - 2.0 * uGP * mu, 1.5));
+        pM = mix(pM, vec3(pP), uKP) + uMS;
         vec3 col = uI * (sR * uBR * pR + sM * uBM * pM) * uVis;
+        if (uOvercast > 0.0) {
+          vec3 up = normalize(ro);
+          float day = smoothstep(-0.12, 0.25, dot(up, uSun)); // the clouds glow long after sunset (Venus days are 117 Earth days)
+          vec3 ov = uOvC * day * (0.6 + 0.4 * max(dot(rd, up), 0.0)) * (0.85 + 0.15 * max(mu, 0.0)); // brightest overhead and towards the hidden Sun
+          col = mix(col, ov, uOvercast);
+        }
         gl_FragColor = vec4(col, 1.0);
       }`,
     blending: THREE.AdditiveBlending, transparent: true, depthWrite: false, side: THREE.FrontSide,
