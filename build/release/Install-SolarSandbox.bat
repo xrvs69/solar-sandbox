@@ -5,6 +5,8 @@ rem ======================================================================
 rem  Solar Sandbox - instalator .bat, wersja uniwersalna
 rem
 rem  Polozcie ten plik w jednym folderze z JEDNYM z ponizszych:
+rem    - wypakowane zrodla: package.json, main.js, app\ - budowanie na miejscu
+rem    - wypakowana gotowa aplikacja: Solar Sandbox.exe lub Solar Sandbox-win32-x64\
 rem    - SolarSandbox-win64.zip          gotowa aplikacja, takze "... (1).zip"
 rem    - SolarSandbox-win64.zip.part00 .. partNN   ta sama aplikacja w czesciach
 rem    - solar-sandbox-src.zip           zrodla; wtedy skrypt buduje aplikacje,
@@ -26,6 +28,7 @@ set "DEST=%LOCALAPPDATA%\Programs\Solar Sandbox"
 set "WORK=%TEMP%\SolarSandboxSetup"
 set "ZIP="
 set "APPDIR="
+set "BUILDDIR="
 
 cd /d "%~dp0"
 echo.
@@ -36,6 +39,12 @@ echo.
 
 rem --- Pliki z internetu maja znacznik Mark of the Web - zdejmujemy go ---
 powershell -NoProfile -ExecutionPolicy Bypass -Command "Get-ChildItem -LiteralPath (Get-Location) -File | Where-Object { $_.Name -like 'SolarSandbox-win64*' -or $_.Name -like 'solar-sandbox-src*' -or $_.Name -like '*.bat' } | Unblock-File -ErrorAction SilentlyContinue" >nul 2>&1
+
+rem --- Juz wypakowane obok tego pliku: gotowa aplikacja albo zrodla ---
+if /i "%CD%"=="%DEST%" goto indest
+if exist "Solar Sandbox.exe" goto localapp
+if exist "Solar Sandbox-win32-x64\Solar Sandbox.exe" goto localapp2
+if exist "package.json" if exist "main.js" if exist "app\index.html" goto buildhere
 
 rem --- Szukamy pakietu ---
 if exist "SolarSandbox-win64.zip" set "ZIP=SolarSandbox-win64.zip"
@@ -100,17 +109,33 @@ powershell -NoProfile -ExecutionPolicy Bypass -Command "Expand-Archive -Force -L
 
 :unpacked
 if exist "%WORK%\app\Solar Sandbox-win32-x64\Solar Sandbox.exe" goto prebuilt
-if exist "%WORK%\app\package.json" goto build
-goto badzip
+if not exist "%WORK%\app\package.json" goto badzip
+set "BUILDDIR=%WORK%\app"
+goto build
 
 :prebuilt
 set "APPDIR=%WORK%\app\Solar Sandbox-win32-x64"
 goto install
 
+:localapp
+echo   [1] Gotowa aplikacja jest juz wypakowana w tym folderze.
+set "APPDIR=%CD%"
+goto install
+
+:localapp2
+echo   [1] Gotowa aplikacja jest juz wypakowana w tym folderze.
+set "APPDIR=%CD%\Solar Sandbox-win32-x64"
+goto install
+
+:buildhere
+echo   [1] W tym folderze sa juz wypakowane zrodla - buduje na miejscu.
+set "BUILDDIR=%CD%"
+goto build
+
 rem ======================================================================
 :build
 echo.
-echo   Ten zip zawiera ZRODLA programu, a nie gotowa aplikacje.
+echo   To sa ZRODLA programu, a nie gotowa aplikacja.
 echo   Zbuduje ja teraz na tym komputerze. Potrzebny jest do tego Node.js.
 echo.
 where node >nul 2>&1
@@ -123,7 +148,7 @@ if not defined NODEV set "NODEV=v0"
 set "NODEV=%NODEV:v=%"
 echo       Znaleziono Node.js w wersji %NODEV%.
 if %NODEV% LSS 18 goto oldnode
-cd /d "%WORK%\app"
+cd /d "%BUILDDIR%"
 echo   [3] Instaluje zaleznosci przez npm - kilka minut, pobiera okolo 150 MB...
 call npm install --no-audit --no-fund
 if errorlevel 1 goto npmfail
@@ -131,8 +156,8 @@ echo   [4] Buduje aplikacje - kilka minut...
 call npm run pack:win
 if errorlevel 1 goto buildfail
 cd /d "%~dp0"
-if not exist "%WORK%\app\dist\Solar Sandbox-win32-x64\Solar Sandbox.exe" goto buildfail
-set "APPDIR=%WORK%\app\dist\Solar Sandbox-win32-x64"
+if not exist "%BUILDDIR%\dist\Solar Sandbox-win32-x64\Solar Sandbox.exe" goto buildfail
+set "APPDIR=%BUILDDIR%\dist\Solar Sandbox-win32-x64"
 goto install
 
 rem ======================================================================
@@ -195,6 +220,12 @@ echo   "%ZIP%"
 echo.
 echo   Najczesciej to przerwane pobieranie albo blokada antywirusa.
 echo   Usun ten plik, pobierz go jeszcze raz i uruchom .bat ponownie.
+goto fail
+
+:indest
+echo   BLAD: ten .bat jest uruchomiony z folderu instalacji
+echo   "%DEST%"
+echo   Przenies go razem z pakietem do innego folderu, na przyklad na pulpit.
 goto fail
 
 :workfail
