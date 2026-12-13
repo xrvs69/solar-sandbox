@@ -1263,7 +1263,7 @@ function spawnPreset(preset, relPos, relVel, ref = focus, name) {
   const def = src
     ? { ...src, id: 'obj' + Date.now() + '_' + addedCount, name: nm, type: 'custom', parent: undefined, locked: false, GM: preset.GM, radius: preset.radius }
     : { id: 'obj' + Date.now() + '_' + addedCount, name: nm, type: preset.star ? 'star' : 'custom',
-      GM: preset.GM, radius: preset.radius, color: preset.color, star: preset.star, blackHole: preset.blackHole, agn: preset.agn, texture: preset.texture, teff: preset.teff, fx: preset.fx,
+      GM: preset.GM, radius: preset.radius, color: preset.color, star: preset.star, blackHole: preset.blackHole, agn: preset.agn, texture: preset.texture, teff: preset.teff, fx: preset.fx, brownDwarf: preset.brownDwarf, whiteDwarf: preset.whiteDwarf, spect: preset.spect,
       model: preset.model, probe: preset.probe, ...(preset.cat === 'probe' ? { type: 'probe' } : {}), ...(preset.cat === 'small' ? { type: SB_TYPE[preset.sbKind] || 'asteroid', sbKind: preset.sbKind } : {}),
       bump: !!preset.texture, procedural: preset.star ? null : (preset.procedural || { base: preset.color, light: '#d8d2c8', dark: '#3e3a36', craters: 0.7 }) };
   const b = ref ? makeBody(def, add(sim.pos(ref.index), relPos), add(sim.vel(ref.index), relVel)) : makeBody(def, relPos, relVel);
@@ -5362,7 +5362,7 @@ let inspTarget = null, inspOpen = false, inspHover = false, inspPinned = null, o
 const alive = (b) => b && sim.bodies.includes(b);
 const canDrag = (b) => b !== focus && (isPlaced(b) || selection.has(b));
 const kindOf2 = (b) => b.blackHole ? 'bh' : b.star ? 'star' : 'rock';
-const typeName = (b) => b.blackHole ? 'Czarna dziura' : b.star ? 'Gwiazda' : (TYPES[b.def.type] || 'Obiekt');
+const typeName = (b) => b.blackHole ? 'Czarna dziura' : b.star ? (b.def?.brownDwarf ? 'Brązowy karzeł' : b.def?.whiteDwarf ? 'Biały karzeł' : 'Gwiazda') : (TYPES[b.def.type] || 'Obiekt');
 const selList = () => [...selection].filter(alive);
 
 function clickSelect(b, additive) {
