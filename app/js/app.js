@@ -215,7 +215,7 @@ let addedCount = 0;
 let pendingEvents = [];
 const frames = {};
 for (const def of BODIES) if (def.pole) frames[def.id] = poleFrame(def.pole);
-const cam = { tilt: 0, yaw: 0, dist: 30000, distT: 30000, az: 0.6, azT: 0.6, el: 0.35, elT: 0.35 };
+const cam = { oq: new THREE.Quaternion(), tilt: 0, yaw: 0, dist: 30000, distT: 30000, az: 0.6, azT: 0.6, el: 0.35, elT: 0.35 };
 let transition = null;
 let origin = [0, 0, 0];
 let free = null; // free-flight camera state
@@ -1007,7 +1007,7 @@ function setFocus(b, keepDist = false) {
       sep: len(sub(sim.pos(b.index), sim.pos(focus.index))) };
   } else cam.distT = keepDist ? cam.distT : focusDist(b);
   focus = b;
-  cam.tilt = cam.yaw = 0;
+  cam.tilt = cam.yaw = 0; cam.oq.identity();
   buildInfo(); highlightList();
 }
 const ease = (s) => s < 0.5 ? 4 * s * s * s : 1 - Math.pow(-2 * s + 2, 3) / 2;
@@ -1035,7 +1035,7 @@ function updateCamera(dtReal) {
     let ground = 0;
     if (focus.vis && focus.vis.terrain) {
       _q.copy(focus.vis.mesh.quaternion).invert();
-      _a.set(Math.cos(cam.el) * Math.cos(cam.az), Math.sin(cam.el), Math.cos(cam.el) * Math.sin(cam.az)).applyQuaternion(_q);
+      _a.set(Math.cos(cam.el) * Math.cos(cam.az), Math.sin(cam.el), Math.cos(cam.el) * Math.sin(cam.az)).applyQuaternion(cam.oq).applyQuaternion(_q);
       ground = Math.max(0, terrainHeightAt(focus.vis, _a.x, _a.y, _a.z) * S.relief + 0.05);
     }
     const minD = R * 1.00003 + (focus.def?.type === 'probe' ? R * 0.25 : 0.01) + ground;
@@ -1049,7 +1049,8 @@ function updateCamera(dtReal) {
   const ce = Math.cos(cam.el);
   camera.position.set(cam.dist * ce * Math.cos(cam.az), cam.dist * Math.sin(cam.el), cam.dist * ce * Math.sin(cam.az));
   camera.up.set(0, 1, 0);
-  if (surfQ) { camera.position.applyQuaternion(surfQ); camera.up.applyQuaternion(surfQ); }
+  if (surfQ) { camera.position.applyQuaternion(surfQ); camera.up.applyQuaternion(surfQ); cam.oq.identity(); }
+  else { camera.position.applyQuaternion(cam.oq); camera.up.applyQuaternion(cam.oq); } // Ctrl + drag overlook: any angle, over the poles too
   camera.lookAt(0, 0, 0);
   if (cam.tilt || cam.yaw) { camera.rotateY(cam.yaw); camera.rotateX(cam.tilt); }
   const alt = Math.max(cam.dist - R, 0.005);
@@ -1083,9 +1084,14 @@ canvas.addEventListener('pointermove', (e) => {
     if (objDrag) { moveObjDrag(e.clientX, e.clientY); return; }
     return;
   }
-  if (free) { if ((e.ctrlKey || e.metaKey) && !trip && !free.ship) freeOrbit(dx, dy); else freeLook(dx, dy); return; }
+  if (free) {
+    if ((e.ctrlKey || e.metaKey) && free.ship && !trip) shipOrbit(dx, dy);
+    else if ((e.ctrlKey || e.metaKey) && !trip && !free.ship) freeOrbit(dx, dy); else freeLook(dx, dy);
+    return;
+  }
   if (walk) { walkLook(dx, dy); return; }
   if (drive) { driveLook(dx, dy); return; }
+  if ((e.ctrlKey || e.metaKey) && !drag.look) { overlook(dx, dy); return; }
   if (drag.look) {
     cam.tilt = Math.max(-1.5, Math.min(1.5, cam.tilt + dy * 0.003 * SET.mouseSens));
     cam.yaw -= dx * 0.003 * SET.mouseSens;
@@ -1120,6 +1126,7 @@ const onWheel = (e) => {
     return;
   }
   if (free && (e.ctrlKey || e.metaKey) && !trip && !free.ship) { freeOrbitZoom(e.deltaY); return; }
+  if (free?.ship && (e.ctrlKey || e.metaKey) && !trip) { const sh = free.ship; sh.camK = Math.min(12, Math.max(0.45, sh.camK * Math.exp((SET.invertZoom ? -1 : 1) * Math.sign(e.deltaY) * 0.12 * zs))); return; }
   if (free) { const k = Math.exp(-Math.sign(e.deltaY) * (SET.invertZoom ? -1 : 1) * 0.25 * Math.sqrt(zs)); if (free.fixed) setFreeSpeed(free.fixed * k); else { free.mult = Math.min(1e9, Math.max(1e-3, free.mult * k)); showFreeHud(); } return; }
   const R = sim.rad[focus.index];
   const alt = Math.max(cam.distT - R, 0.005);
@@ -1174,7 +1181,7 @@ const KEY_DO = {
   pause: () => togglePause(), faster: () => setWarp(warp * 2.5), slower: () => setWarp(warp / 2.5), reverse: () => toggleReverse(),
   jumpF: () => jump(86400), jumpB: () => jump(-86400), jumpFY: () => jump(31557600), jumpBY: () => jump(-31557600), now: () => nowReset(),
   focus: () => { if (free) toggleFree(); setFocus(focus); }, follow: () => $('followBtn').click(),
-  freeFly: () => { if (walk) exitWalk(); if (drive) exitDrive(true); toggleFree(); }, ship: () => toggleShip(), walk: () => actClick('walk'),
+  freeFly: () => { if (walk) exitWalk(); if (drive) exitDrive(true); toggleFree(); }, ship: () => toggleShip(), shAssist: () => toggleShipAssist(), walk: () => actClick('walk'),
   drive: () => { if (drive) exitDrive(false); else $('driveBtn').click(); }, lockCam: () => actClick('lock'), issCam: () => startIssCam(),
   orbits: () => toggleOpt('orbits', 'optOrbits', 'Orbity'), trails: () => toggleOpt('trails', 'optTrails', 'Ślady'), labels: () => toggleOpt('labels', 'optLabels', 'Etykiety'),
   grid: () => toggleOpt('grid', 'optGrid', 'Siatka grawitacji'), predict: () => toggleOpt('predict', 'optPredict', 'Przewidywanie toru'),
@@ -3868,7 +3875,7 @@ applyOpts();
 updateUndoButtons();
 initHD();
 $('driveBtn').onclick = () => { if (focus?.def?.probe) enterDrive(focus.def.probe); };
-window.__solar = { get sounds() { return sounds; }, get pulses() { return pulses; }, skyDebug: () => skyDebug(), get SET() { return SET; }, commitSettings: () => { commit(); }, get simTime() { return simTime; }, get rateAvg() { return rateAvg; }, get fastOn() { return fastOn; }, renderer, get belts() { return belts; }, advanceRaw: (sec, chunk = 86400) => { let left = sec; while (left > 0) { const pre = swarmPre(); const d = sim.advance(Math.min(chunk, left), 1e9); debris.advance(sim, d); simTime += d * 1000; left -= d; processEvents(); swarmPost(pre); } }, spawnPresetAt: (id, rel, vel, refId) => { const b = spawnPreset(PRESETS.find((p) => p.id === id), rel, vel, bodyById(refId || 'sun')); afterStructureChange(); return b.id; }, get drive() { return drive; }, enterDrive: (...a) => enterDrive(...a), exitDrive: () => exitDrive(false), enterWalk: (la, lo, id) => enterWalk(la, lo, '', bodyById(id)), latLonAt: (x, y, id) => latLonAt(x, y, bodyById(id)), get terrQ() { return terrQ; }, camPos: () => camera.position.toArray(), get terrains() { return terrains; }, focusNow: (id, d) => { const b = sim.bodies.find((x) => x.id === id); focus = b; transition = null; cam.dist = cam.distT = d || b.radius * 4; buildInfo(); }, sim, scene, get focus() { return focus; }, setFocus, cam, setWarp, togglePause, resetToDate, S, api, undo, redo, debris, composer, jump, get selection() { return selection; }, get pred() { return predShown; }, trip: { start: (id) => startTrip(id), get state() { return trip; }, lock: (id) => lockOn(id), scale: (i) => zoomToScale(i), get cosmos() { return cosmos; }, materialize: (id) => materialize(tripFind(id)), view: (id, k = 3, dir = [0.5, 0.3, 0.81]) => { const t = tripFind(id); if (!free) enterFree(); const p = tripPos(t), d = norm(dir); free.rel = sub(add(p, scale(d, t.size * k)), sim.pos(focus.index)); lockOn(id); } }, spawnCatalog: (id, rel) => { const b = spawnPreset(CATALOG.find((c) => c.id === id), rel || [0, 0, 0], [0, 0, 0]); afterStructureChange(); return b.id; }, get free() { return free; }, get walk() { return walk; }, walkSet: (o) => { if (walk) Object.assign(walk, o); }, get ground() { return ground; }, shipView: (x, y, z, rx, ry) => { shipGroup.position.set(x, y, z); if (free?.ship) { free.ship.fixView = [x, y, z, rx, ry]; } } };
+window.__solar = { get sounds() { return sounds; }, get pulses() { return pulses; }, skyDebug: () => skyDebug(), get SET() { return SET; }, commitSettings: () => { commit(); }, get simTime() { return simTime; }, get rateAvg() { return rateAvg; }, get fastOn() { return fastOn; }, renderer, get belts() { return belts; }, advanceRaw: (sec, chunk = 86400) => { let left = sec; while (left > 0) { const pre = swarmPre(); const d = sim.advance(Math.min(chunk, left), 1e9); debris.advance(sim, d); simTime += d * 1000; left -= d; processEvents(); swarmPost(pre); } }, spawnPresetAt: (id, rel, vel, refId) => { const b = spawnPreset(PRESETS.find((p) => p.id === id), rel, vel, bodyById(refId || 'sun')); afterStructureChange(); return b.id; }, get drive() { return drive; }, enterDrive: (...a) => enterDrive(...a), exitDrive: () => exitDrive(false), enterWalk: (la, lo, id) => enterWalk(la, lo, '', bodyById(id)), latLonAt: (x, y, id) => latLonAt(x, y, bodyById(id)), get terrQ() { return terrQ; }, camPos: () => camera.position.toArray(), get terrains() { return terrains; }, focusNow: (id, d) => { const b = sim.bodies.find((x) => x.id === id); focus = b; transition = null; cam.dist = cam.distT = d || b.radius * 4; buildInfo(); }, sim, scene, get focus() { return focus; }, setFocus, cam, setWarp, togglePause, resetToDate, S, api, undo, redo, debris, composer, jump, get selection() { return selection; }, get pred() { return predShown; }, trip: { start: (id) => startTrip(id), get state() { return trip; }, lock: (id) => lockOn(id), scale: (i) => zoomToScale(i), get cosmos() { return cosmos; }, materialize: (id) => materialize(tripFind(id)), view: (id, k = 3, dir = [0.5, 0.3, 0.81]) => { const t = tripFind(id); if (!free) enterFree(); const p = tripPos(t), d = norm(dir); free.rel = sub(add(p, scale(d, t.size * k)), sim.pos(focus.index)); lockOn(id); } }, spawnCatalog: (id, rel) => { const b = spawnPreset(CATALOG.find((c) => c.id === id), rel || [0, 0, 0], [0, 0, 0]); afterStructureChange(); return b.id; }, get free() { return free; }, get walk() { return walk; }, walkSet: (o) => { if (walk) Object.assign(walk, o); }, get ground() { return ground; }, shipView: (x, y, z, rx, ry, rz) => { shipGroup.position.set(x, y, z); if (free?.ship) { free.ship.fixView = x == null ? null : [x, y, z, rx, ry, rz]; } }, get ship() { return free?.ship; }, get shipModel() { return shipModel; } };
 // pre-compile the shaders used by collision fragments and flashes so the first impact does not hitch
 try {
   const warm = buildVisual({ id: 'frag_warm', gen: 1, radius: 1, color: '#c98a5a', GM: 1, def: { type: 'custom', procedural: { base: '#6b4a34', light: '#d8a070', dark: '#2a1a12', craters: 0.4 } } }, quality);
@@ -4218,7 +4225,7 @@ function buildHelpKeys() {
   const rows = show.filter((id) => BINDS[id].length).map((id) => `<dt>${BINDS[id].map(keyName).join(' / ')}</dt><dd>${ACTION[id].label.toLowerCase()}</dd>`);
   const half = Math.ceil(rows.length / 2);
   dls[0].innerHTML = rows.slice(0, half).join('');
-  dls[1].innerHTML = rows.slice(half).join('') + `<dt>${['mvFwd', 'mvLeft', 'mvBack', 'mvRight'].map(keyOf).join('/')}</dt><dd>ruch w locie, na powierzchni i łazikiem</dd><dt>Mysz</dt><dd>LPM obrót · PPM rozglądanie · kółko zoom · 2× klik skup</dd><dt>Wszystkie</dt><dd>Ustawienia › Klawisze</dd>`;
+  dls[1].innerHTML = rows.slice(half).join('') + `<dt>${['mvFwd', 'mvLeft', 'mvBack', 'mvRight'].map(keyOf).join('/')}</dt><dd>ruch w locie, na powierzchni i łazikiem</dd><dt>Mysz</dt><dd>LPM obrót · PPM rozglądanie · kółko zoom · 2× klik skup</dd><dt>Ctrl + mysz</dt><dd>widok 360° wokół obiektu lub statku</dd><dt>Wszystkie</dt><dd>Ustawienia › Klawisze</dd>`;
 }
 $('settingsClose').onclick = $('settingsDone').onclick = () => $('settingsOverlay').classList.remove('show');
 $('settingsOverlay').onclick = (e) => { if (e.target.id === 'settingsOverlay') e.currentTarget.classList.remove('show'); };
@@ -4751,9 +4758,9 @@ function exitFree(silent) {
   const r = free.rel, d = len(r);
   cam.dist = cam.distT = Math.max(d, sim.rad[focus.index] * 1.01);
   cam.az = cam.azT = Math.atan2(-r[1], r[0]); cam.el = cam.elT = Math.asin(Math.max(-1, Math.min(1, r[2] / d)));
-  cam.tilt = cam.yaw = 0;
+  cam.tilt = cam.yaw = 0; cam.oq.identity();
   if (trip) endTrip(null);
-  free = null; keys.clear(); shipGroup.visible = false; tripPath.l.visible = tripPath.dot.visible = false;
+  free = null; keys.clear(); shipGroup.visible = false; $('shipMarks')?.classList.remove('show'); tripPath.l.visible = tripPath.dot.visible = false;
   document.body.classList.remove('flying');
   document.querySelector('[data-act=fly]')?.classList.remove('active');
   $('flyHud').classList.remove('show');
@@ -4768,12 +4775,12 @@ function freeLook(dx, dy) {
     const c2 = co.clone().applyQuaternion(_fq); if (Math.abs(c2.y) < 0.995) co.copy(c2);
     co.normalize(); return;
   }
+  if (free.ship) { shipMouse(dx, dy, s); return; } // the ship turns about its own axes, the camera follows it
   if (!free.pivotArr) free.pivot = null; // looked elsewhere: the next Ctrl + drag picks what is in view then
   _fq.setFromAxisAngle(_fy, -dx * s); free.quat.premultiply(_fq);
   _fv.set(1, 0, 0).applyQuaternion(free.quat); _fq.setFromAxisAngle(_fv, -dy * s); free.quat.premultiply(_fq);
   free.quat.normalize();
   if (trip) trip.lookT = performance.now();
-  if (free.ship) { free.ship.yawV = (free.ship.yawV || 0) + dx * 0.02; free.ship.pitchV = (free.ship.pitchV || 0) + dy * 0.02; free.ship.yawV = Math.max(-1.5, Math.min(1.5, free.ship.yawV)); free.ship.pitchV = Math.max(-1.5, Math.min(1.5, free.ship.pitchV)); }
 }
 // Ctrl + drag in free flight: orbit around the object in view (a galaxy, nebula, cluster...) from any side, over its
 // poles too; Ctrl + wheel: closer or farther. The pivot is the place you arrived at, else the object nearest the
@@ -4820,6 +4827,16 @@ function freeOrbitZoom(deltaY) {
   freeOrbitApply(_ov);
   showFreeHud();
 }
+// Ctrl + drag around a focused body (planet, star, galaxy...): a full 360 degree overlook, over the poles as well,
+// about the camera's own axes (the normal drag keeps a fixed north up and stops at the poles)
+const _lq = new THREE.Quaternion(), _lv = new THREE.Vector3();
+function overlook(dx, dy) {
+  if (focus.def?.surface && focus.surfQ) return;
+  const s = 0.005 * SET.mouseSens;
+  _lv.set(0, 1, 0).applyQuaternion(camera.quaternion); _lq.setFromAxisAngle(_lv, -dx * s); cam.oq.premultiply(_lq);
+  _lv.set(1, 0, 0).applyQuaternion(camera.quaternion); _lq.setFromAxisAngle(_lv, -dy * s); cam.oq.premultiply(_lq);
+  cam.oq.normalize();
+}
 function nearestSurface(abs) {
   let best = Infinity, who = null;
   for (const b of sim.bodies) {
@@ -4844,7 +4861,7 @@ function updateFreeCamera(dt) {
   const moving = f || r || u;
   if (trip && moving) endTrip('Autopilot wyłączony, sterujesz ręcznie');
   if (moving || trip) free.pivot = free.pivotArr = null;
-  if (trip) { tripStep(dt); abs = add(sim.pos(focus.index), free.rel); }
+  if (trip) { tripStep(dt); abs = add(sim.pos(focus.index), free.rel); if (free.ship) { free.ship.q.copy(free.quat); free.ship.camF.copy(free.quat); free.ship.orb.identity(); free.ship.w.set(0, 0, 0); } }
   else if (free.ship) shipStep(dt, target / boost, boost, f, r, u);
   else free.speed += ((moving ? target : 0) - free.speed) * (1 - Math.exp(-dt * 6));
   if (trip) { /* moved by the autopilot */ }
@@ -4890,43 +4907,122 @@ function updateFreeCamera(dt) {
   if (frame % 10 === 0) showFreeHud(n2);
 }
 
-// ---------------------------------------------------------------- spaceship mode (inside free flight): throttle, inertia, roll
-// W/S move the throttle (it stays where you leave it), X cuts it, the ship accelerates and brakes with inertia,
-// A/D roll, Q/E vertical thrusters, Shift = afterburner, mouse drag steers. Top speed = the flight speed setting.
+// ---------------------------------------------------------------- spaceship mode (inside free flight): 6 degrees of freedom
+// In space there is no up or down: the ship turns about its OWN axes (pitch, yaw, roll), nothing ever levels it
+// to a horizon, and a full loop or flying upside down is the same as any other attitude. The camera hangs behind
+// the ship and follows its attitude with a short lag, so turns and rolls are visible on the model.
+// Flight assist (Z, on by default): the reaction-control thrusters stop rotations when you let go and the ship
+// flies where its nose points. Without it the ship is Newtonian: it keeps spinning and drifting until you
+// counter-thrust (X kills rotation and throttle). W/S throttle, Q/E vertical thrusters, Shift afterburner.
+const SHIP_RATE = { pitch: 1.1, yaw: 0.9, roll: 1.8 }; // rad/s commanded by the keys
+const SHIP_ACC = 2.6;                                  // rad/s^2 angular acceleration of the thrusters (assist off)
+const SHIP_TAU = 0.22;                                 // s, rate damping time constant with flight assist
+const _sq0 = new THREE.Quaternion(), _sw0 = new THREE.Vector3(), _sw1 = new THREE.Vector3();
 function toggleShip() {
   if (!free) enterFree();
   if (!free) return;
   if (free.ship) {
+    free.quat.copy(free.ship.q);
     free.speed = free.ship.vel.length(); free.dir = free.speed > 0 ? free.ship.vel.clone().normalize() : null; free.ship = null; shipGroup.visible = false;
+    $('shipMarks')?.classList.remove('show');
     toast('Statek wyłączony, zwykły lot swobodny');
   } else {
-    free.ship = { thr: 0, vel: new THREE.Vector3(), roll: 0, bank: 0, pitchV: 0, yawV: 0, burn: 0 };
+    free.ship = { thr: 0, vel: new THREE.Vector3(), q: free.quat.clone(), camF: free.quat.clone(), orb: new THREE.Quaternion(), camK: 1, w: new THREE.Vector3(), cmdW: new THREE.Vector3(), tq: new THREE.Vector3(), force: new THREE.Vector3(), assist: SET.shipAssist !== false, burn: 0 };
     buildShip(); shipGroup.visible = true;
-    toast('Statek: W/S ciąg, X stop, mysz albo strzałki sterują, A/D przechył, Q/E w górę i w dół, Shift dopalacz. Prędkość maksymalną ustawiasz suwakiem lub klawiszami 1–9. C wyłącza statek.');
+    toast('Statek: lot bez góry i dołu. W/S ciąg, mysz albo strzałki obracają statek wokół jego osi, A/D przechył, Q/E silniczki góra/dół, Z asystent lotu, X stop, Shift dopalacz. Ctrl + przeciąganie obraca kamerę wokół statku, Ctrl + kółko przybliża. C wyłącza statek.');
   }
   showFreeHud();
 }
-// Responsive arcade handling: the throttle stays where you leave it, the ship reaches the commanded
-// velocity in a fraction of a second and always flies where its nose points (no long drift).
+function toggleShipAssist() {
+  if (!free?.ship) return;
+  const sh = free.ship; sh.assist = !sh.assist; SET.shipAssist = sh.assist; commit();
+  toast(sh.assist ? 'Asystent lotu włączony: statek leci tam, gdzie nos, obroty same się wygaszają' : 'Asystent lotu wyłączony: pełna bezwładność, statek dryfuje i obraca się, dopóki nie skontrujesz');
+  showFreeHud();
+}
+// mouse drag = a short push on the thrusters about the ship's own axes (same total turn as dragging the view)
+function shipMouse(dx, dy, s) {
+  const sh = free.ship, k = 1 / SHIP_TAU;
+  sh.w.x -= dy * s * k; sh.w.y -= dx * s * k;
+  sh.w.x = Math.max(-3, Math.min(3, sh.w.x)); sh.w.y = Math.max(-3, Math.min(3, sh.w.y));
+}
 function shipStep(dt, vmax, boost, f, r, u) {
   const sh = free.ship;
   if (f) sh.thr = Math.max(-0.25, Math.min(1, sh.thr + f * dt * 1.6));
-  if (held('mvStop')) sh.thr = 0;
-  // arrow keys steer (pitch / yaw), A/D roll; mouse drag steers directly (freeLook)
-  const pitch = (held('shDown') ? 1 : 0) - (held('shUp') ? 1 : 0), yaw = (held('shYawL') ? 1 : 0) - (held('shYawR') ? 1 : 0);
+  const stop = held('mvStop');
+  if (stop) sh.thr = 0;
+  // body rates commanded by the keys: x = pitch, y = yaw, z = roll (three.js camera axes: x right, y up, -z nose)
+  const pitch = (held('shUp') ? 1 : 0) - (held('shDown') ? 1 : 0), yaw = (held('shYawL') ? 1 : 0) - (held('shYawR') ? 1 : 0);
   const roll = (held('shRollR') ? 1 : 0) - (held('shRollL') ? 1 : 0);
-  if (pitch) { _fv.set(1, 0, 0).applyQuaternion(free.quat); _fq.setFromAxisAngle(_fv, -pitch * dt * 1.1); free.quat.premultiply(_fq); }
-  if (yaw) { _fv.set(0, 1, 0).applyQuaternion(free.quat); _fq.setFromAxisAngle(_fv, yaw * dt * 1.1); free.quat.premultiply(_fq); sh.yawV = Math.max(-1.5, Math.min(1.5, sh.yawV - yaw * dt * 4)); }
-  if (roll) { _fv.set(0, 0, -1).applyQuaternion(free.quat); _fq.setFromAxisAngle(_fv, -roll * dt * 1.8); free.quat.premultiply(_fq); }
-  if (pitch) sh.pitchV = Math.max(-1.5, Math.min(1.5, sh.pitchV + pitch * dt * 4));
-  free.quat.normalize();
-  sh.roll += (roll - sh.roll) * (1 - Math.exp(-dt * 8));
-  const fw = new THREE.Vector3(0, 0, -1).applyQuaternion(free.quat), up = new THREE.Vector3(0, 1, 0).applyQuaternion(free.quat);
-  const tgt = fw.multiplyScalar(sh.thr * vmax * boost).add(up.multiplyScalar(u * vmax * 0.35));
-  sh.vel.lerp(tgt, 1 - Math.exp(-dt / 0.18));
-  if (sh.vel.length() < vmax * 1e-4 && sh.thr === 0 && !u) sh.vel.set(0, 0, 0);
-  sh.burn += ((Math.abs(sh.thr) * (boost > 1 ? 1.8 : 1) + (u ? 0.25 : 0)) - sh.burn) * (1 - Math.exp(-dt * 10));
+  sh.cmdW.set(pitch * SHIP_RATE.pitch, yaw * SHIP_RATE.yaw, -roll * SHIP_RATE.roll); // D = right wing down
+  _sw0.copy(sh.w);
+  if (sh.assist || stop) { // thrusters drive the rates to what the keys ask for (zero = hold attitude)
+    sh.w.lerp(sh.cmdW, 1 - Math.exp(-dt / (stop && !sh.assist ? 0.6 : SHIP_TAU)));
+  } else { // Newtonian: keys give angular acceleration, rotation continues after release
+    sh.w.x += pitch * SHIP_ACC * dt; sh.w.y += yaw * SHIP_ACC * dt; sh.w.z -= roll * SHIP_ACC * 1.4 * dt;
+    sh.w.clampLength(0, 2.5);
+  }
+  if (sh.w.lengthSq() < 1e-8 && !pitch && !yaw && !roll) sh.w.set(0, 0, 0);
+  // thruster torque this frame (for the RCS jets on the model)
+  sh.tq.subVectors(sh.w, _sw0).divideScalar(Math.max(dt, 1e-3) * SHIP_ACC); sh.tq.clampLength(0, 1);
+  // integrate attitude in the body frame: q = q * exp(w dt)
+  const wl = sh.w.length();
+  if (wl > 0) { _sw1.copy(sh.w).divideScalar(wl); _sq0.setFromAxisAngle(_sw1, wl * dt); sh.q.multiply(_sq0).normalize(); }
+  // translation
+  const fw = _sw1.set(0, 0, -1).applyQuaternion(sh.q), up = new THREE.Vector3(0, 1, 0).applyQuaternion(sh.q);
+  const vcap = vmax * boost;
+  if (sh.assist) {
+    const tgt = fw.clone().multiplyScalar(sh.thr * vcap).add(up.clone().multiplyScalar(u * vmax * 0.35));
+    _sw0.copy(sh.vel);
+    sh.vel.lerp(tgt, 1 - Math.exp(-dt / 0.18));
+    if (sh.vel.length() < vmax * 1e-4 && sh.thr === 0 && !u) sh.vel.set(0, 0, 0);
+    // what the thrusters push (body frame): the main engines only forward, the RCS for the rest
+    _sw0.subVectors(sh.vel, _sw0).applyQuaternion(_sq0.copy(sh.q).invert()).divideScalar(Math.max(dt, 1e-3) * Math.max(vmax, 1e-9) * 2);
+    sh.force.copy(_sw0).clampLength(0, 1);
+  } else {
+    const acc = vcap / 4; // full throttle reaches the speed setting in about 4 s
+    sh.vel.addScaledVector(fw, sh.thr * acc * dt).addScaledVector(up, u * acc * 0.35 * dt);
+    const L = sh.vel.length(); if (L > vcap * 2) sh.vel.multiplyScalar(Math.max(vcap * 2 / L, Math.exp(-dt))); // never faster than twice the setting
+    sh.force.set(0, u * 0.35, -sh.thr);
+  }
+  sh.burn += ((Math.max(0, sh.thr) * (boost > 1 ? 1.8 : 1)) - sh.burn) * (1 - Math.exp(-dt * 10));
   free.speed = sh.vel.length();
+  // the camera follows the ship's attitude with a lag (no fixed up: it takes the ship's roll as well)
+  sh.camF.slerp(sh.q, 1 - Math.exp(-dt / 0.28)).normalize();
+  if (!ctrlDown) sh.orb.slerp(_qI, 1 - Math.exp(-dt / 0.45)); // Ctrl released: the camera swings back behind the ship
+  free.quat.copy(sh.camF).multiply(sh.orb).normalize();
+}
+// Ctrl + drag in the ship: orbit the camera 360 degrees around it (Ctrl + wheel: closer / farther)
+const _qI = new THREE.Quaternion();
+let ctrlDown = false;
+for (const t of ['keydown', 'keyup']) window.addEventListener(t, (e) => { ctrlDown = e.ctrlKey || e.metaKey; });
+window.addEventListener('blur', () => { ctrlDown = false; });
+function shipOrbit(dx, dy) {
+  const sh = free.ship, s = 0.005 * SET.mouseSens;
+  ctrlDown = true;
+  _sq0.setFromAxisAngle(_sw1.set(0, 1, 0), -dx * s); sh.orb.multiply(_sq0);
+  _sq0.setFromAxisAngle(_sw1.set(1, 0, 0), -dy * s); sh.orb.multiply(_sq0);
+  sh.orb.normalize();
+}
+// velocity and nose markers: where the ship drifts (prograde / retrograde) and where its nose points
+function updateShipMarks() {
+  const el = $('shipMarks'), sh = free?.ship;
+  if (!el) return;
+  if (!sh || trip) { el.classList.remove('show'); return; }
+  el.classList.add('show');
+  const W = window.innerWidth, H = window.innerHeight, ty = Math.tan(camera.fov * Math.PI / 360), tx = ty * camera.aspect;
+  _sq0.copy(camera.quaternion).invert();
+  const place = (node, v) => {
+    if (!v) { node.style.display = 'none'; return; }
+    _sw1.copy(v).applyQuaternion(_sq0);
+    if (_sw1.z > -1e-6) { node.style.display = 'none'; return; }
+    const x = (_sw1.x / -_sw1.z) / tx, y = (_sw1.y / -_sw1.z) / ty;
+    if (Math.abs(x) > 1.05 || Math.abs(y) > 1.05) { node.style.display = 'none'; return; }
+    node.style.display = ''; node.style.transform = `translate(${((x + 1) / 2 * W).toFixed(1)}px, ${((1 - y) / 2 * H).toFixed(1)}px)`;
+  };
+  const vl = sh.vel.length(), vd = vl > 1e-9 ? sh.vel.clone().divideScalar(vl) : null;
+  place(el.querySelector('.sm-pro'), vd);
+  place(el.querySelector('.sm-retro'), vd && vd.clone().negate());
+  place(el.querySelector('.sm-nose'), new THREE.Vector3(0, 0, -1).applyQuaternion(sh.q));
 }
 // the ship is drawn in its own small scene on top of the sky, just in front of the camera (third person)
 const shipScene = new THREE.Scene(), shipCam = new THREE.PerspectiveCamera(50, 1, 0.05, 400);
@@ -4944,13 +5040,14 @@ const _sv = new THREE.Vector3(), _sq = new THREE.Quaternion();
 function updateShipModel(dt) {
   const sh = free.ship;
   shipCam.aspect = camera.aspect; shipCam.fov = camera.fov; shipCam.updateProjectionMatrix();
-  // the model banks into turns and rolls, and leans a little with the mouse; the camera itself never lags
-  sh.bank += ((-sh.roll * 0.45 - (sh.yawV || 0) * 0.35) - sh.bank) * (1 - Math.exp(-dt * 8));
-  sh.yawV *= Math.exp(-dt * 8); sh.pitchV *= Math.exp(-dt * 8);
-  shipGroup.position.set(0, -1.05, -6.6);
-  shipGroup.rotation.set(0.06 + sh.pitchV * 0.12, sh.yawV * 0.12, sh.bank);
-  if (sh.fixView) { shipGroup.position.set(sh.fixView[0], sh.fixView[1], sh.fixView[2]); shipGroup.rotation.set(sh.fixView[3], sh.fixView[4], 0); } // test hook: inspect the model
-  shipModel.update(sh.burn, performance.now() / 1000);
+  // the ship hangs in front of the camera; its attitude relative to the (lagging) camera is what you see turn and roll
+  const oa = Math.min(1, 2 * Math.acos(Math.min(1, Math.abs(sh.orb.w))) / 0.6); // orbiting: the ship moves to the centre of the view
+  shipGroup.position.set(0, -1.05 * (1 - oa), -6.6).multiplyScalar(sh.camK);
+  _sq.copy(camera.quaternion).invert().multiply(sh.q); shipGroup.quaternion.copy(_sq);
+  if (sh.fixView) { shipGroup.position.set(sh.fixView[0], sh.fixView[1], sh.fixView[2]); shipGroup.rotation.set(sh.fixView[3], sh.fixView[4], sh.fixView[5] || 0); } // test hook: inspect the model
+  shipModel.update({ burn: sh.burn, tq: sh.tq, force: sh.force, w: sh.w }, performance.now() / 1000, dt);
+  updateShipMarks();
+
   // sunlight in camera space: direction to the brightest star
   let best = null, bl = -1;
   for (const b of sim.bodies) if (isSource(b)) { const d2 = (sim.px[b.index] - origin[0]) ** 2 + (sim.py[b.index] - origin[1]) ** 2 + (sim.pz[b.index] - origin[2]) ** 2; const l = srcLum(b) / d2; if (l > bl) { bl = l; best = b; } }
@@ -4970,10 +5067,12 @@ function buildFreeHud(el) {
     <div class="fh-ctl"><input type="range" class="fh-range" min="-1" max="26" step="0.01" title="Prędkość lotu (skala logarytmiczna)"><span class="fh-set"></span></div>
     <div class="fh-pre"><button data-v="auto" title="Klawisz 0">auto</button>${FLY_PRESETS.map(([n], i) => `<button data-i="${i}" title="Klawisz ${i + 1}">${n}</button>`).join('')}</div>
     <div class="fh-ship"><span class="fh-thr-l">ciąg</span><div class="fh-thr"><i></i><em></em></div><span class="fh-thr-v"></span></div>
-    <div class="fh-pre"><button data-ship="1" title="Klawisz C">Statek</button></div>
+    <div class="fh-pre"><button data-ship="1" title="Klawisz C">Statek</button><button data-assist="1" class="fh-assist" title="Klawisz Z">Asystent lotu</button></div>
+    <span class="fh-att"></span>
     <div class="fh-trip"><span class="fh-trip-t"></span><div class="fh-prog"><i></i></div><button data-trip-stop="1">Przerwij lot</button></div>
     <span class="dim fh-help"></span>`);
   el.querySelector('[data-ship]').addEventListener('click', () => toggleShip());
+  el.querySelector('[data-assist]').addEventListener('click', () => toggleShipAssist());
   el.querySelector('[data-trip-stop]').addEventListener('click', () => endTrip('Lot przerwany'));
   el.querySelector('.fh-range').addEventListener('input', (e) => setFreeSpeed(Math.pow(10, +e.target.value)));
   el.querySelector('.fh-pre').addEventListener('click', (e) => { const b = e.target.closest('button'); if (!b) return; setFreeSpeed(b.dataset.v === 'auto' ? null : FLY_PRESETS[+b.dataset.i][1]); });
@@ -5004,9 +5103,12 @@ function showFreeHud(n) {
     if (t < 0) { bar.style.left = (20 + t / 0.25 * 20) + '%'; bar.style.width = (-t / 0.25 * 20) + '%'; bar.className = 'rev'; }
     else { bar.style.left = '20%'; bar.style.width = t * 80 + '%'; bar.className = ''; }
     el.querySelector('.fh-thr-v').textContent = (t < 0 ? 'wstecz ' : '') + Math.round(Math.abs(t) * 100) + '%';
+    el.querySelector('[data-assist]').classList.toggle('on', sh.assist);
+    const dg = (v) => (v * 180 / Math.PI).toFixed(0).padStart(4, '\u2007');
+    el.querySelector('.fh-att').textContent = `obrót °/s · pochylenie ${dg(sh.w.x)} · odchylenie ${dg(sh.w.y)} · przechył ${dg(-sh.w.z)}${sh.assist ? '' : ' · bezwładność'}`;
   }
   el.querySelector('.fh-help').textContent = sh
-    ? 'W/S ciąg · X stop · mysz lub strzałki: sterowanie · A/D przechył · Q/E góra/dół · Shift dopalacz · C wyłącza statek · V powrót'
+    ? `W/S ciąg · X stop · mysz lub strzałki: pochylenie i odchylenie · A/D przechył · Q/E silniczki góra/dół · ${keyOf('shAssist')} asystent lotu · Shift dopalacz · Ctrl + mysz: kamera wokół statku · C wyłącza statek · V powrót`
     : trip ? 'suwak lub 1–9 = prędkość · kółko = oddal kamerę · mysz = rozglądanie · WASD = sterowanie ręczne · V = powrót' : 'WASD / strzałki · Q/E · Shift ×8 · kółko, suwak lub 1–9 = prędkość · C = statek · V = powrót';
   el.querySelectorAll('.fh-pre button[data-v], .fh-pre button[data-i]').forEach((b) => b.classList.toggle('on', b.dataset.v === 'auto' ? !free.fixed : FLY_PRESETS[+b.dataset.i][1] === free.fixed));
 }
@@ -5193,10 +5295,11 @@ function endTrip(msg) {
 }
 const _tq = new THREE.Quaternion(), _tm = new THREE.Matrix4(), _tv = new THREE.Vector3(), _tu = new THREE.Vector3(), _t0 = new THREE.Vector3();
 function aimAt(dirThree, dt, rate) {
-  _tu.set(0, 1, 0).applyQuaternion(free.quat);
+  const q = free.ship && !trip ? free.ship.q : free.quat; // in the ship the ship itself turns to the target (keeping its roll)
+  _tu.set(0, 1, 0).applyQuaternion(q);
   _tm.lookAt(_t0, dirThree, _tu); _tq.setFromRotationMatrix(_tm);
-  free.quat.slerp(_tq, 1 - Math.exp(-dt * rate)).normalize();
-  _tu.set(0, 0, -1).applyQuaternion(free.quat);
+  q.slerp(_tq, 1 - Math.exp(-dt * rate)).normalize();
+  _tu.set(0, 0, -1).applyQuaternion(q);
   return _tu.angleTo(dirThree);
 }
 function tripStep(dt) {

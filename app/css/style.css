@@ -445,6 +445,22 @@ body.flying #placeChip { top: calc(var(--tb-h) + 74px); }
 #flyHud .fh-thr em { position: absolute; left: 20%; top: -2px; bottom: -2px; width: 1px; background: rgba(255,255,255,0.5); }
 #flyHud .fh-thr-v { min-width: 80px; }
 #flyHud .fh-thr-l { opacity: 0.7; }
+#flyHud .fh-assist { display: none; }
+#flyHud.ship .fh-assist { display: inline-block; }
+#flyHud .fh-pre button.on { border-color: var(--accent); color: var(--accent); }
+#flyHud .fh-att { display: none; opacity: 0.75; font-size: 11px; }
+#flyHud.ship .fh-att { display: block; }
+/* ship flight markers: nose (small cross), prograde (circle with three ticks), retrograde (circle with a cross) */
+#shipMarks { position: fixed; inset: 0; pointer-events: none; z-index: 6; display: none; }
+#shipMarks.show { display: block; }
+#shipMarks i { position: absolute; left: 0; top: 0; width: 0; height: 0; }
+#shipMarks i::before, #shipMarks i::after { content: ''; position: absolute; box-sizing: border-box; }
+#shipMarks .sm-pro::before, #shipMarks .sm-retro::before { left: -9px; top: -9px; width: 18px; height: 18px; border-radius: 50%; border: 2px solid #7fe08a; }
+#shipMarks .sm-pro::after { left: -1px; top: -17px; width: 2px; height: 8px; background: #7fe08a; box-shadow: -10px 12px 0 0 transparent; }
+#shipMarks .sm-retro::before { border-color: #ff9a50; }
+#shipMarks .sm-retro::after { left: -9px; top: -1px; width: 18px; height: 2px; background: #ff9a50; transform: rotate(45deg); }
+#shipMarks .sm-nose::before { left: -8px; top: -1px; width: 16px; height: 2px; background: rgba(255,255,255,0.8); }
+#shipMarks .sm-nose::after { left: -1px; top: -8px; width: 2px; height: 16px; background: rgba(255,255,255,0.8); }
 .chips.tiny button.on { border-color: var(--accent); color: var(--accent); background: rgba(108,199,255,.12); }
 .pop-edit button { flex: none; height: 30px; padding: 0 14px; } .pop-edit .dim { white-space: nowrap; }
 
