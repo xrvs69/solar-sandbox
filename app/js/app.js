@@ -165,7 +165,7 @@ function fmtYearFar(t) { // a year far from now, in words: "rok 1,25 mln", "1,3 
   return y < 0 ? `${num}${u} lat p.n.e.` : `rok ${num}${u}`;
 }
 // user settings (persisted per viewer)
-const SET_DEFAULT = { constLines: false, constNames: true, constOpacity: 0.55, skyPlanets: true, trailLen: 600, orbitOpacity: 0.45, labelSize: 12, lineMode: 'body', lineColor: '#6cc7ff', fov: 50, mouseSens: 1, zoomSens: 1, invertZoom: false, uiScale: 1,
+const SET_DEFAULT = { constLines: false, constNames: true, constOpacity: 0.55, skyPlanets: true, trailLen: 600, orbitOpacity: 0.45, labelSize: 12, lineMode: 'body', lineColor: '#6cc7ff', fov: 50, mouseSens: 1, zoomSens: 1, invertZoom: false, uiScale: 1, panelDock: 'float',
   // the speed buttons under the time slider (seconds of simulation per second), editable in Settings
   warpPresets: [1, 60, 3600, 86400, 604800, 2629800, 31557600, 315576000, 3155760000, 31557600000] };
 // colours of every window (Settings > Kolory okien); applied as the CSS design tokens in :root
@@ -1189,7 +1189,7 @@ const KEY_DO = {
   constLines: () => { SET.constLines = !SET.constLines; commit(); syncSkySettings(); toast(`Gwiazdozbiory: ${SET.constLines ? 'włączone' : 'wyłączone'}`); },
   constNames: () => { SET.constNames = SET.constNames === false; commit(); syncSkySettings(); toast(`Nazwy gwiazdozbiorów: ${SET.constNames ? 'włączone' : 'wyłączone'}`); },
   skyPlanets: () => { SET.skyPlanets = SET.skyPlanets === false; commit(); syncSkySettings(); toast(`Planety na niebie: ${SET.skyPlanets ? 'włączone' : 'wyłączone'}`); },
-  hideUi: () => document.body.classList.toggle('hide-ui'), rightPanel: () => setRightHidden(!rightHidden), full: () => actClick('full'),
+  hideUi: () => document.body.classList.toggle('hide-ui'), rightPanel: () => setRightHidden(!rightSide.hidden), leftPanel: () => setLeftHidden(!leftSide.hidden), full: () => actClick('full'),
   throw: () => setThrowMode(!throwMode), lightPulse: () => lightPulse(focus), soundWave: () => soundWave(focus), burst: () => $('burstBtn').click(),
   delete: () => { if (selection.size) deleteBodies([...selection]); else deleteFocus(); }, dup: () => duplicateFocus(), selAll: () => selectPlaced(),
   tabObj: () => tabClick('obj'), tabAdd: () => tabClick('add'), tabCat: () => tabClick('cat'), tabScen: () => tabClick('scen'), tabTrip: () => tabClick('trip'), tabView: () => tabClick('view'),
@@ -2563,33 +2563,49 @@ camWin.querySelector('[data-c=ext]').onclick = () => window.open(ISS_SOURCES[iss
 $('camBtn').onclick = startIssCam;
 { const orig = updateInfo; updateInfo = function () { orig(); $('camBtn').style.display = focus?.def?.probe === 'iss' ? '' : 'none'; }; }
 
-// ---- the side panel slides out to the right edge and back (button on its left edge, remembered between runs)
-const rightToggle = document.createElement('button');
-rightToggle.id = 'rightToggle'; document.body.appendChild(rightToggle);
-let rightHidden = !!loadPref('solar.rightHidden', false);
-function placeRightToggle() {
-  const el = $('right'), z = parseFloat(document.body.style.zoom) || 1;
-  el.style.translate = ''; // measure where the panel stands when shown
-  const r = el.getBoundingClientRect(), W = window.innerWidth / z;
-  const top = (r.top + r.height / 2) / z - 28;
-  if (rightHidden) {
-    const shift = W - r.left / z + 12;
-    el.style.translate = `${Math.max(0, shift).toFixed(0)}px 0`;
-    rightToggle.style.left = (W - 18) + 'px';
-  } else { el.style.translate = ''; rightToggle.style.left = (r.left / z - 18) + 'px'; }
-  rightToggle.style.top = Math.max(50, top).toFixed(0) + 'px';
+// ---- both side panels slide out to their screen edge and back (button on the inner edge, remembered between runs);
+// Settings > Interfejs chooses whether they float with a gap or stick to the screen edges
+function sideToggle(id, side, pref) {
+  const btn = document.createElement('button');
+  btn.id = id + 'Toggle'; btn.className = 'side-toggle ' + side; document.body.appendChild(btn);
+  const st = { hidden: !!loadPref(pref, false) };
+  const place = () => {
+    const el = $(id), z = parseFloat(document.body.style.zoom) || 1;
+    el.style.translate = ''; // measure where the panel stands when shown
+    const r = el.getBoundingClientRect(), W = window.innerWidth / z, bw = btn.offsetWidth || 22;
+    const top = (r.top + r.height / 2) / z - (btn.offsetHeight || 64) / 2;
+    if (side === 'right') {
+      if (st.hidden) { el.style.translate = `${Math.max(0, W - r.left / z + 12).toFixed(0)}px 0`; btn.style.left = (W - bw) + 'px'; }
+      else btn.style.left = (r.left / z - bw) + 'px';
+    } else {
+      if (st.hidden) { el.style.translate = `${(-Math.max(0, r.right / z + 12)).toFixed(0)}px 0`; btn.style.left = '0px'; }
+      else btn.style.left = (r.right / z) + 'px';
+    }
+    btn.style.top = Math.max(50, top).toFixed(0) + 'px';
+  };
+  const set = (h) => {
+    st.hidden = h; savePref(pref, h);
+    $(id).classList.toggle('hid', h);
+    btn.innerHTML = icon((side === 'right') === h ? 'left' : 'right');
+    btn.title = h ? 'Pokaż panel' : 'Schowaj panel';
+    place();
+  };
+  btn.onclick = () => set(!st.hidden);
+  window.addEventListener('resize', place);
+  setInterval(() => { if (!st.hidden) place(); }, 500); // follows the panel when it is moved or resized
+  set(st.hidden);
+  return { get hidden() { return st.hidden; }, set, place };
 }
-function setRightHidden(h) {
-  rightHidden = h; savePref('solar.rightHidden', h);
-  $('right').classList.toggle('hid', h);
-  rightToggle.innerHTML = icon(h ? 'left' : 'right');
-  rightToggle.title = h ? 'Pokaż panel' : 'Schowaj panel';
-  placeRightToggle();
+const rightSide = sideToggle('right', 'right', 'solar.rightHidden');
+const leftSide = sideToggle('left', 'left', 'solar.leftHidden');
+const setRightHidden = (h) => rightSide.set(h), setLeftHidden = (h) => leftSide.set(h);
+function applyPanelDock() {
+  document.body.classList.toggle('dock-panels', SET.panelDock === 'dock');
+  document.querySelectorAll('#setPanelDock button').forEach((b) => b.classList.toggle('active', b.dataset.v === (SET.panelDock || 'float')));
+  requestAnimationFrame(() => { try { rightSide.place(); leftSide.place(); } catch { /* panels not built yet */ } });
 }
-rightToggle.onclick = () => setRightHidden(!rightHidden);
-window.addEventListener('resize', placeRightToggle);
-setInterval(() => { if (!rightHidden) placeRightToggle(); }, 500); // follows the panel when it is moved or resized
-setRightHidden(rightHidden);
+document.querySelectorAll('#setPanelDock button').forEach((b) => { b.onclick = () => { SET.panelDock = b.dataset.v; commit(); }; });
+applyPanelDock();
 
 // scenarios
 const api = {
@@ -4020,6 +4036,7 @@ function applySettings() {
   document.documentElement.style.setProperty('--label-size', SET.labelSize + 'px');
   applyTheme();
   document.body.style.zoom = SET.uiScale;
+  if (typeof applyPanelDock === 'function' && $('setPanelDock')) applyPanelDock();
   const t = (id, v) => { $(id).textContent = v; };
   t('setTrailVal', SET.trailLen); t('setOrbitVal', Math.round(SET.orbitOpacity * 100) + '%'); t('setLabelVal', SET.labelSize + ' px');
   t('setUiVal', Math.round(SET.uiScale * 100) + '%'); t('setFovVal', SET.fov + '°'); t('setSensVal', SET.mouseSens.toFixed(1).replace('.', ',') + '×'); t('setZoomVal', (SET.zoomSens ?? 1).toFixed(1).replace('.', ',') + '×');
@@ -4141,7 +4158,7 @@ $('setSkyPlanets').onchange = (e) => { SET.skyPlanets = e.target.checked; commit
 bindRange('setConstOp', 'constOpacity');
 document.querySelectorAll('#setLineMode button').forEach((b) => { b.onclick = () => { SET.lineMode = b.dataset.v; commit(); }; });
 // resets only the open tab
-const RESET_KEYS = { view: ['trailLen', 'orbitOpacity', 'lineMode', 'lineColor', 'constLines', 'constNames', 'constOpacity', 'skyPlanets'], ui: ['labelSize', 'uiScale'], theme: [], time: ['warpPresets'], cam: ['fov', 'mouseSens', 'zoomSens', 'invertZoom'], keys: ['binds'] };
+const RESET_KEYS = { view: ['trailLen', 'orbitOpacity', 'lineMode', 'lineColor', 'constLines', 'constNames', 'constOpacity', 'skyPlanets'], ui: ['labelSize', 'uiScale', 'panelDock'], theme: [], time: ['warpPresets'], cam: ['fov', 'mouseSens', 'zoomSens', 'invertZoom'], keys: ['binds'] };
 $('setReset').onclick = () => {
   const tab = $('setReset').dataset.st || 'view';
   for (const k of RESET_KEYS[tab]) SET[k] = Array.isArray(SET_DEFAULT[k]) ? [...SET_DEFAULT[k]] : SET_DEFAULT[k];
@@ -4221,7 +4238,7 @@ function buildHelpKeys() {
   const dls = document.querySelectorAll('#helpOverlay .cols dl');
   if (!dls.length) return;
   const show = ['pause', 'faster', 'slower', 'reverse', 'jumpF', 'jumpB', 'now', 'undo', 'redo', 'save', 'open', 'delete', 'dup', 'focus', 'throw', 'freeFly', 'ship', 'walk',
-    'orbits', 'trails', 'labels', 'grid', 'constLines', 'predict', 'hz', 'hill', 'vectors', 'hideUi', 'rightPanel', 'lightPulse', 'soundWave', 'settings', 'shot', 'full'];
+    'orbits', 'trails', 'labels', 'grid', 'constLines', 'predict', 'hz', 'hill', 'vectors', 'hideUi', 'leftPanel', 'rightPanel', 'lightPulse', 'soundWave', 'settings', 'shot', 'full'];
   const rows = show.filter((id) => BINDS[id].length).map((id) => `<dt>${BINDS[id].map(keyName).join(' / ')}</dt><dd>${ACTION[id].label.toLowerCase()}</dd>`);
   const half = Math.ceil(rows.length / 2);
   dls[0].innerHTML = rows.slice(0, half).join('');

@@ -53,7 +53,8 @@ export const ACTIONS = [
   { id: 'hill', g: 'Widok', label: 'Sfera Hilla i granica Roche\'a', def: ['KeyU'] },
   { id: 'vectors', g: 'Widok', label: 'Wektory prędkości i grawitacji', def: ['KeyK'] },
   { id: 'hideUi', g: 'Widok', label: 'Ukryj interfejs', def: ['KeyH'] },
-  { id: 'rightPanel', g: 'Widok', label: 'Schowaj / pokaż panel boczny', def: ['Backslash'] },
+  { id: 'leftPanel', g: 'Widok', label: 'Schowaj / pokaż lewy panel', def: ['Shift+Backslash'] },
+  { id: 'rightPanel', g: 'Widok', label: 'Schowaj / pokaż prawy panel', def: ['Backslash'] },
   { id: 'full', g: 'Widok', label: 'Pełny ekran', def: ['F11'] },
   // objects
   { id: 'throw', g: 'Obiekty', label: 'Tryb rzucania obiektów', def: ['KeyB'] },

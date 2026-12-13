@@ -886,3 +886,16 @@ input[type=checkbox] { accent-color: rgb(var(--switch-rgb)); }
 /* v0.23.4: the Obiekty panel scrolls only inside its list (it overflowed by a few px and showed a second scrollbar) */
 #left { overflow: hidden; }
 #bodyList { flex: 1 1 auto; min-height: 0; scrollbar-gutter: stable; }
+
+/* v0.23.7: both side panels hide (button on the inner edge) and can stick to the screen edges */
+#left { transition: translate .28s cubic-bezier(.3, .7, .2, 1), opacity .2s; }
+#left.hid { opacity: 0; pointer-events: none; }
+#leftToggle { position: fixed; z-index: 15; width: 22px; height: 64px; padding: 0; min-height: 0; border-radius: 0 var(--r-sm) var(--r-sm) 0; border-left: 0;
+  background: var(--bg); color: var(--text); border-color: var(--line-2); backdrop-filter: blur(var(--panel-blur)); transition: left .28s cubic-bezier(.3, .7, .2, 1), color .15s, background-color .15s; }
+#leftToggle:hover { background: var(--bg-3); }
+#leftToggle .ico { width: 14px; height: 14px; }
+body.hide-ui #leftToggle { display: none; }
+body.dock-panels #left, body.dock-panels #right { top: var(--tb-h) !important; bottom: 114px !important; height: auto !important; transform: none !important; }
+body.dock-panels #left { left: 0 !important; right: auto !important; border-radius: 0 var(--r-md) var(--r-md) 0; border-left: 0; }
+body.dock-panels #right { right: 0 !important; left: auto !important; border-radius: var(--r-md) 0 0 var(--r-md); border-right: 0; }
+body.dock-panels #left .pn-grip, body.dock-panels #right .pn-grip { display: none; }
