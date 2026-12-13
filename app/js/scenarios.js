@@ -18,6 +18,39 @@ export const SCENARIOS = [
     },
   },
   {
+    name: 'Powstanie Ziemi i Księżyca',
+    desc: '4,5 mld lat temu: Theia uderza w młodą Ziemię, stopiona Ziemia otacza się dyskiem gorących odłamków, które zlepiają się w Księżyc.',
+    run(api) {
+      const earth = api.find('earth'), moon = api.find('moon');
+      if (moon) api.removeBody(moon); // no Moon yet
+      // Theia, about the size of Mars, comes in at a grazing angle a little faster than the escape speed
+      const theia = api.spawnPreset(P(api, 'mars'), [42000, 9500, 1500], [-4.6, 0.25, 0], earth, 'Theia');
+      view(api, earth, 160000, 0.55); api.setWarp(60);
+      // once Theia is gone, the debris left in orbit becomes a hot disk of moonlets outside the Roche limit
+      // (about 2.9 Earth radii). They collide slowly and merge, so within months to years of simulated time a
+      // few large bodies, then one Moon, are left. Total mass: 1.25 Moon masses (part falls back on the Earth).
+      const t0 = performance.now();
+      const timer = setInterval(() => {
+        if (api.find('earth') !== earth || performance.now() - t0 > 120000) { clearInterval(timer); return; }
+        if (api.sim.bodies.includes(theia)) return;
+        clearInterval(timer);
+        const e = at(api, earth), N = 36, GMm = 4902.8 * 1.25 / N, R = 1737.4 * Math.cbrt(1.25 / N);
+        const pre = { cat: 'x', name: 'Odłamek', GM: GMm, radius: R, color: '#a0442a', procedural: { base: '#3a2a26', light: '#ff7a2a', dark: '#140c0a', craters: 0.2, lava: 1 } };
+        let seed = 7; const rnd = () => { seed = (seed * 16807) % 2147483647; return seed / 2147483647; };
+        for (let k = 0; k < N; k++) {
+          const a = 6371 * (3.1 + 3.6 * Math.pow(rnd(), 0.8)), ph = rnd() * 2 * Math.PI, inc = (rnd() - 0.5) * 0.06, ecc = 0.08 * rnd();
+          const r = a * (1 - ecc * Math.cos(ph * 3)), v = Math.sqrt(earth.GM / a) * (1 + 0.5 * ecc * Math.cos(ph * 3 + 1));
+          const pos = [r * Math.cos(ph), r * Math.sin(ph) * Math.cos(inc), r * Math.sin(ph) * Math.sin(inc)];
+          const vel = [-v * Math.sin(ph), v * Math.cos(ph) * Math.cos(inc), v * Math.cos(ph) * Math.sin(inc)];
+          api.spawnPreset(pre, pos, vel, earth, `Odłamek ${k + 1}`);
+        }
+        api.afterStructureChange();
+        void e; view(api, earth, 260000, 0.9); api.setWarp(6 * 3600);
+        api.toast('Wokół stopionej Ziemi krąży dysk odłamków. Zderzają się i zlepiają w Księżyc.');
+      }, 400);
+    },
+  },
+  {
     name: 'Księżyc spada na Ziemię',
     desc: 'Zatrzymujemy Księżyc na orbicie. Po około 5 dniach uderza w Ziemię.',
     run(api) {

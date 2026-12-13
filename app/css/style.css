@@ -514,6 +514,10 @@ body.pn-dragging .pn { transition: none !important; }
 ::-webkit-scrollbar-thumb:hover { background: rgba(200,215,240,.3); background-clip: padding-box; border: 2px solid transparent; }
 ::-webkit-scrollbar-corner { background: transparent; }
 .panel, .pane, #list, #catList, #catDetail, #scenList, #myScenList { overflow-x: hidden; }
+/* overflow-x: hidden turns overflow-y into auto: panels whose list scrolls inside must not scroll themselves too
+   (that showed a second scrollbar next to the object list) */
+#left, #right, #timebar, #flyHud { overflow: hidden; }
+#bodyList, .pane { min-height: 0; }
 
 /* --------------------------------------------------------- travel (v0.13) */
 .tabs button { flex: 1 1 auto; }
@@ -675,6 +679,12 @@ label.switch:hover > span { color: #fff; }
 .obj-seg button { min-width: 0; padding: 0 2px; }
 .seg.wide { margin: 0; }
 .seg.wide button { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* responsive controls: segmented buttons keep one line and share the width (text shortens with an ellipsis, full
+   label in the tooltip); text fields never overflow their panel */
+.seg { min-width: 0; }
+.seg button { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.panel input[type=search], .panel input[type=text], .panel input[type=number], .panel select, .panel textarea { min-width: 0; max-width: 100%; box-sizing: border-box; text-overflow: ellipsis; }
+#search, #catSearch, #tripSearch, #keySearch, #myScenName, #myScenDesc, #whCoords { width: 100%; }
 [data-pane=obj] .sub { display: none; }
 [data-pane=obj] .sub.active { display: block; }
 .unit-sel { flex: none; width: 72px; padding: 0 6px; }
@@ -851,3 +861,9 @@ input[type=checkbox] { accent-color: rgb(var(--switch-rgb)); }
 @keyframes camPop { from { transform: scale(.04); opacity: 0; } 60% { opacity: 1; } to { transform: scale(1); opacity: 1; } }
 #camWin.pop { animation: camPop .55s cubic-bezier(.2, .8, .2, 1); }
 #themeRows .srow { grid-template-columns: 220px 1fr; }
+
+/* selected tab = one plain filled block (no gradient, no underline) */
+.itabs { padding-bottom: var(--s1); }
+.itabs button { border-radius: var(--r-sm); border: 1px solid transparent; }
+.itabs button.active { background: var(--tab-on-2); border-color: var(--tab-on); color: var(--text); }
+.itabs button.active::after { content: none; display: none; }
