@@ -1,4 +1,7 @@
 const { app, BrowserWindow, protocol, net, Menu, ipcMain, nativeImage, screen, session, shell } = require('electron');
+// Chrome's user agent without the Electron and app tokens (set before any window opens)
+const CHROME_UA = app.userAgentFallback.replace(/\s(Electron|solar[\w-]*|Solar Sandbox)\/\S+/gi, '');
+app.userAgentFallback = CHROME_UA;
 const path = require('path');
 const fs = require('fs');
 const { pathToFileURL } = require('url');
@@ -73,11 +76,21 @@ function createWindow() {
     if (!h.Referer || !/^https?:/.test(h.Referer)) h.Referer = 'https://solar-sandbox.app/';
     cb({ requestHeaders: h });
   });
+  // the ISS camera's own session (webview partition): a plain Chrome user agent (YouTube serves a broken page to
+  // "Electron/..." agents) and the same Referer rule
+  const camSes = session.fromPartition('persist:isscam');
+  camSes.setUserAgent(CHROME_UA);
+  camSes.webRequest.onBeforeSendHeaders({ urls: ['*://*.youtube.com/*', '*://*.googlevideo.com/*', '*://*.ytimg.com/*'] }, (d, cb) => {
+    const h = d.requestHeaders; h['User-Agent'] = CHROME_UA;
+    if (!h.Referer || !/^https?:/.test(h.Referer)) h.Referer = 'https://www.youtube.com/';
+    cb({ requestHeaders: h });
+  });
+  camSes.setPermissionRequestHandler((_wc, perm, cb) => cb(perm === 'fullscreen' || perm === 'media'));
   win.webContents.setWindowOpenHandler(({ url }) => { if (/^https:\/\//.test(url)) shell.openExternal(url); return { action: 'deny' }; });
   // the only <webview> is the ISS live camera: no preload, no Node, sandboxed, and only YouTube pages
   win.webContents.on('will-attach-webview', (e, prefs, params) => {
     delete prefs.preload; prefs.nodeIntegration = false; prefs.contextIsolation = true; prefs.sandbox = true;
-    if (!/^https:\/\/(www\.)?youtube(-nocookie)?\.com\//.test(params.src || '')) e.preventDefault();
+    if (!/^https:\/\/(www\.|m\.)?youtube(-nocookie)?\.com\//.test(params.src || '')) e.preventDefault();
   });
   win.loadURL('solar://app/index.html');
   win.webContents.on('before-input-event', (e, input) => {

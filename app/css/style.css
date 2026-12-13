@@ -900,3 +900,48 @@ body.dock-panels #left, body.dock-panels #right { top: var(--tb-h) !important; b
 body.dock-panels #left { left: 0 !important; right: auto !important; border-radius: 0 var(--r-md) var(--r-md) 0; border-left: 0; }
 body.dock-panels #right { right: 0 !important; left: auto !important; border-radius: var(--r-md) 0 0 var(--r-md); border-right: 0; }
 body.dock-panels #left .pn-grip, body.dock-panels #right .pn-grip { display: none; }
+
+/* Settings > Kolory okien: built-in themes in an even grid, own themes as tags, save row */
+#setThemePresets { display: grid; grid-template-columns: repeat(4, 1fr); gap: var(--s2); }
+#setThemePresets button { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#setThemePresets button.active, .theme-tag.active { border-color: var(--tab-on); background: var(--tab-on-2); color: var(--text); }
+.my-themes { display: flex; flex-wrap: wrap; gap: var(--s2); }
+.my-themes:empty { display: none; }
+.theme-tag > span { cursor: pointer; padding-right: var(--s1); }
+.my-theme-save { display: grid; grid-template-columns: 1fr auto; gap: var(--s2); margin-top: var(--s2); }
+.my-theme-save input { height: var(--h-md); min-width: 0; }
+.my-theme-save button { height: var(--h-md); padding: 0 var(--s4); }
+
+/* v0.23.7: the hide arrows stick to their panel while it is resized; they only glide when the panel hides or returns */
+#rightToggle, #leftToggle { transition: color .15s, background-color .15s; }
+#rightToggle.anim, #leftToggle.anim { transition: left .28s cubic-bezier(.3, .7, .2, 1), color .15s, background-color .15s; }
+
+/* v0.23.7 responsive windows: panels and dialogs lay out by their own width (narrow panel, small screens) */
+#left, #right, .settings-body, #camWin { container-type: inline-size; }
+@container (max-width: 380px) {
+  .itabs button span { font-size: 9.5px; letter-spacing: 0; }
+  .itabs button { padding-left: 1px; padding-right: 1px; }
+  /* property rows: name on its own line, the value field gets the full width */
+  .field.prop { grid-template-columns: minmax(0, 1fr) 68px var(--h-sm); }
+  .field.prop > label { grid-column: 1 / -1; display: flex; align-items: baseline; gap: var(--s2); }
+  .field.prop > label .dim { display: inline; margin-top: 0; }
+  .field.prop .row > :nth-child(2):last-child { grid-column: 2 / 4; }
+  .actions button { font-size: 11px; }
+}
+@container (max-width: 330px) {
+  .itabs button { height: 40px; gap: 0; }
+  .itabs button span { display: none; }   /* icons only, the name is in the tooltip */
+  .actions { grid-template-columns: repeat(2, 1fr); }
+}
+@container (max-width: 520px) {
+  .srow, #themeRows .srow { grid-template-columns: minmax(0, 1fr); gap: var(--s1); }
+  #setThemePresets { grid-template-columns: repeat(2, 1fr); }
+  .key-row { grid-template-columns: minmax(0, 1fr) 96px 96px 28px; }
+}
+@container (max-width: 380px) {
+  .key-row { grid-template-columns: minmax(0, 1fr) 1fr 28px; }
+  .key-row > :nth-child(3) { display: none; }
+}
+/* small windows: side panels narrower, settings use the whole height */
+@media (max-width: 1100px) { #left { width: 210px; } #right { width: 300px; } }
+@media (max-height: 760px) { .settings-card { height: 92vh; max-height: 92vh; } }

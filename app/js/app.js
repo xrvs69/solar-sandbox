@@ -201,6 +201,22 @@ const THEMES = [
   ['Głęboki kosmos', { bg: '#050814', bgA: 0.7, blur: 22, line: '#7c8cff', lineA: 0.22, rad: 14, titleBg: '#050814', titleA: 0.7, text: '#e2e6ff', dim: '#8a90c0', head: '#a0a8ff', btn: '#8c96ff', btnA: 0.08, btnLine: '#7c8cff', btnLineA: 0.22, btnText: '#e2e6ff', field: '#000010', fieldA: 0.45, fieldLine: '#7c8cff', fieldLineA: 0.22, fieldText: '#e2e6ff', tabText: '#8a90c0', tipBg: '#0a0e24', tipText: '#e2e6ff', ...accentSet('#9d8cff') }],
   ['Wysoki kontrast', { bg: '#000000', bgA: 1, blur: 0, line: '#ffffff', lineA: 0.45, rad: 6, titleBg: '#000000', titleA: 1, text: '#ffffff', dim: '#c8c8c8', head: '#ffffff', btn: '#ffffff', btnA: 0.1, btnLine: '#ffffff', btnLineA: 0.45, btnText: '#ffffff', field: '#000000', fieldA: 1, fieldLine: '#ffffff', fieldLineA: 0.45, fieldText: '#ffffff', tabText: '#c8c8c8', lbl: '#ffffff', tipBg: '#000000', tipText: '#ffffff', ...accentSet('#ffd400'), btnOnText: '#000000' }],
 ];
+// a full theme from a few base colours: background, text, secondary text, frame, accent (+ any overrides)
+const themeFrom = (bg, text, dim, line, accent, o = {}) => ({ bg, bgA: 0.86, blur: 14, line, lineA: 0.16, rad: 10, titleBg: bg, titleA: 0.9, text, dim, head: dim,
+  btn: line, btnA: 0.07, btnLine: line, btnLineA: 0.16, btnText: text, field: '#000000', fieldA: 0.35, fieldLine: line, fieldLineA: 0.16, fieldText: text,
+  tabText: dim, lbl: text, tipBg: bg, tipText: text, rangeThumb: text, ...accentSet(accent), ...o });
+THEMES.push(
+  ['Lodowy', themeFrom('#0c1820', '#e4f4fb', '#8fb0bf', '#9fd8ee', '#5fe0ff', { rad: 12, blur: 20, bgA: 0.78 })],
+  ['Szmaragd', themeFrom('#08140f', '#e2f5ea', '#88ad98', '#7fdcab', '#3ddc84')],
+  ['Marsjański', themeFrom('#1a0e0a', '#f6e6dc', '#bf9a88', '#e8a080', '#ff7a45', { rad: 8 })],
+  ['Zachód słońca', themeFrom('#1a0f18', '#fbe7ee', '#c09aab', '#f0a0b8', '#ffb35c', { titleBg: '#200f1c' })],
+  ['Mgławica', themeFrom('#120a1e', '#f1e6ff', '#a995c4', '#c89cff', '#ff6ad5', { blur: 22, bgA: 0.76, rad: 14 })],
+  ['Ocean', themeFrom('#06121e', '#dfeefa', '#8aa6bf', '#6fb0e8', '#2f8cff', { rad: 12 })],
+  ['Terminal', themeFrom('#030703', '#b8f5b8', '#5f9a5f', '#4fd14f', '#4fff6a', { rad: 2, blur: 0, bgA: 0.95, titleA: 1, lbl: '#b8f5b8' })],
+  ['Monochrom', themeFrom('#111111', '#f2f2f2', '#9c9c9c', '#ffffff', '#ffffff', { btnOnText: '#000000', rad: 4, lineA: 0.14 })],
+  ['Złoty', themeFrom('#14110a', '#f7efdc', '#b3a483', '#e8cf8a', '#f2c14e', { btnOnText: '#14110a' })],
+  ['Jasny', themeFrom('#f3f5f9', '#1a2230', '#5b6678', '#3a4a66', '#2f7de1', { bgA: 0.9, field: '#ffffff', fieldA: 0.85, btn: '#1a2230', btnA: 0.06, lineA: 0.2, btnLineA: 0.2, fieldLineA: 0.25, rangeThumb: '#ffffff', tipBg: '#1a2230', tipText: '#f3f5f9', lbl: '#e9eff9', shadowA: 0.25 })],
+);
 const SET = Object.assign({}, SET_DEFAULT, loadPref('solar.settings', {}) || {});
 if (SET.accent && SET.accent !== '#6cc7ff' && !SET.theme?.hl) SET.theme = { ...(SET.theme || {}), ...accentSet(SET.accent) }; // the old single accent colour
 delete SET.accent;
@@ -2469,8 +2485,24 @@ function loadIssStream() {
   const v = camWin.querySelector('.cw-video'), url = ISS_SOURCES[issSrc][1];
   v.innerHTML = '';
   if (IS_ELECTRON) {
+    // The desktop app opens the ordinary YouTube page (not the embedded player): embeds refuse to play inside an app
+    // (errors 150/152/153: no web origin, embedding turned off by the channel), the full page always plays.
+    // On a video page everything but the player is hidden, so the window shows just the picture.
     const w = document.createElement('webview');
-    w.setAttribute('src', url); w.setAttribute('httpreferrer', 'https://www.youtube.com/'); w.setAttribute('partition', 'persist:isscam');
+    w.setAttribute('src', ISS_SOURCES[issSrc][2]); w.setAttribute('partition', 'persist:isscam'); w.setAttribute('allowpopups', '');
+    w.setAttribute('useragent', navigator.userAgent.replace(/\s(Electron|solar[\w-]*|Solar Sandbox)\/\S+/gi, ''));
+    const PLAYER_CSS = `html.ss-player, html.ss-player body { overflow: hidden !important; background: #000 !important; }
+      html.ss-player #masthead-container, html.ss-player #secondary, html.ss-player #below, html.ss-player #guide, html.ss-player ytd-mini-guide-renderer,
+      html.ss-player tp-yt-app-drawer, html.ss-player ytd-popup-container, html.ss-player #chat, html.ss-player #panels { display: none !important; }
+      html.ss-player #movie_player { position: fixed !important; inset: 0 !important; width: 100vw !important; height: 100vh !important; z-index: 2147483000 !important; }`;
+    const fit = () => {
+      w.executeJavaScript(`(() => { const on = location.hostname.endsWith('youtube.com') && location.pathname === '/watch';
+        document.documentElement.classList.toggle('ss-player', on);
+        if (on) { const v = document.querySelector('video'); if (v) { v.muted = true; v.play().catch(() => {}); } }
+        setTimeout(() => window.dispatchEvent(new Event('resize')), 60); return on; })()`).catch(() => {});
+    };
+    w.addEventListener('dom-ready', () => { w.insertCSS(PLAYER_CSS).catch(() => {}); fit(); setTimeout(fit, 1500); setTimeout(fit, 4000); });
+    w.addEventListener('did-navigate-in-page', () => { fit(); setTimeout(fit, 1500); });
     w.addEventListener('did-fail-load', (e) => { if (e.isMainFrame && e.errorCode !== -3) issStreamError(`Nie udało się wczytać transmisji (${e.errorDescription || e.errorCode}).`); });
     v.appendChild(w);
   } else {
@@ -2567,6 +2599,8 @@ camWin.querySelector('[data-c=ext]').onclick = () => window.open(ISS_SOURCES[iss
 $('camBtn').onclick = startIssCam;
 { const orig = updateInfo; updateInfo = function () { orig(); $('camBtn').style.display = focus?.def?.probe === 'iss' ? '' : 'none'; }; }
 
+// icon tabs: the name also goes into the tooltip (narrow panels show icons only)
+document.querySelectorAll('.itabs button').forEach((b) => { if (!b.title) b.title = b.querySelector('span')?.textContent || ''; });
 // ---- both side panels slide out to their screen edge and back (button on the inner edge, remembered between runs);
 // Settings > Interfejs chooses whether they float with a gap or stick to the screen edges
 function sideToggle(id, side, pref) {
@@ -2587,7 +2621,20 @@ function sideToggle(id, side, pref) {
     }
     btn.style.top = Math.max(50, top).toFixed(0) + 'px';
   };
+  // follow the panel every frame while it is shown (resizing or moving it used to leave the arrow behind and make it jump);
+  // the slide animation is only on while the panel hides or comes back
+  let last = '';
+  const follow = () => {
+    if (!st.hidden && !btn.classList.contains('anim')) {
+      const r = $(id).getBoundingClientRect(), key = `${r.left}|${r.right}|${r.top}|${r.height}|${document.body.style.zoom}`;
+      if (key !== last) { last = key; place(); }
+    }
+    requestAnimationFrame(follow);
+  };
+  requestAnimationFrame(follow);
+  let animT = 0;
   const set = (h) => {
+    btn.classList.add('anim'); clearTimeout(animT); animT = setTimeout(() => { btn.classList.remove('anim'); last = ''; }, 320);
     st.hidden = h; savePref(pref, h);
     $(id).classList.toggle('hid', h);
     btn.innerHTML = icon((side === 'right') === h ? 'left' : 'right');
@@ -2596,7 +2643,6 @@ function sideToggle(id, side, pref) {
   };
   btn.onclick = () => set(!st.hidden);
   window.addEventListener('resize', place);
-  setInterval(() => { if (!st.hidden) place(); }, 500); // follows the panel when it is moved or resized
   set(st.hidden);
   return { get hidden() { return st.hidden; }, set, place };
 }
@@ -4041,6 +4087,7 @@ function applySettings() {
   applyTheme();
   document.body.style.zoom = SET.uiScale;
   if (typeof applyPanelDock === 'function' && $('setPanelDock')) applyPanelDock();
+  try { markThemePresets(); } catch { /* not built yet */ }
   const t = (id, v) => { $(id).textContent = v; };
   t('setTrailVal', SET.trailLen); t('setOrbitVal', Math.round(SET.orbitOpacity * 100) + '%'); t('setLabelVal', SET.labelSize + ' px');
   t('setUiVal', Math.round(SET.uiScale * 100) + '%'); t('setFovVal', SET.fov + '°'); t('setSensVal', SET.mouseSens.toFixed(1).replace('.', ',') + '×'); t('setZoomVal', (SET.zoomSens ?? 1).toFixed(1).replace('.', ',') + '×');
@@ -4101,12 +4148,46 @@ function setTab(name) {
 document.querySelectorAll('#setTabs button').forEach((b) => { b.onclick = () => setTab(b.dataset.st); });
 setTab('view');
 function syncThemeSliders() { buildThemeRows(); applySettings(); }
-for (const [name, th] of THEMES) {
-  const b = document.createElement('button'); b.textContent = name;
-  b.onclick = () => { SET.theme = { ...THEME_DEFAULT, ...th }; commit(); syncThemeSliders(); };
-  $('setThemePresets').appendChild(b);
+// built-in themes, then the viewer's own (saved in SET.myThemes); the theme in use is highlighted
+const sameTheme = (a) => Object.keys(THEME_DEFAULT).every((k) => String(a[k] ?? THEME_DEFAULT[k]) === String(SET.theme?.[k] ?? THEME_DEFAULT[k]));
+function markThemePresets() {
+  document.querySelectorAll('#setThemePresets button').forEach((b, i) => b.classList.toggle('active', !!THEMES[i] && sameTheme({ ...THEME_DEFAULT, ...THEMES[i][1] })));
+  document.querySelectorAll('#setMyThemes .theme-tag').forEach((b, i) => b.classList.toggle('active', !!SET.myThemes?.[i] && sameTheme(SET.myThemes[i].theme)));
 }
-$('thReset').onclick = () => { SET.theme = { ...THEME_DEFAULT }; commit(); syncThemeSliders(); };
+function buildThemePresets() {
+  const box = $('setThemePresets'); box.innerHTML = '';
+  for (const [name, th] of THEMES) {
+    const b = document.createElement('button'); b.textContent = name;
+    b.classList.toggle('active', sameTheme({ ...THEME_DEFAULT, ...th }));
+    b.onclick = () => { SET.theme = { ...THEME_DEFAULT, ...th }; commit(); syncThemeSliders(); buildThemePresets(); };
+    box.appendChild(b);
+  }
+  const mine = $('setMyThemes'); mine.innerHTML = '';
+  const list = SET.myThemes || [];
+  $('myThemesEmpty').style.display = list.length ? 'none' : '';
+  for (const t of list) {
+    const tag = document.createElement('span'); tag.className = 'preset-tag theme-tag';
+    tag.classList.toggle('active', sameTheme(t.theme));
+    tag.innerHTML = `<span></span><button title="Usuń motyw">${icon('close')}</button>`;
+    tag.firstChild.textContent = t.name; tag.title = 'Użyj motywu „' + t.name + '”';
+    tag.firstChild.onclick = () => { SET.theme = { ...THEME_DEFAULT, ...t.theme }; commit(); syncThemeSliders(); buildThemePresets(); };
+    tag.querySelector('button').onclick = () => { SET.myThemes = list.filter((x) => x !== t); saveSettings(); buildThemePresets(); };
+    mine.appendChild(tag);
+  }
+}
+function saveMyTheme() {
+  const inp = $('myThemeName'), name = inp.value.trim();
+  if (!name) { inp.focus(); toast('Wpisz nazwę motywu'); return; }
+  const list = (SET.myThemes || []).filter((x) => x.name.toLowerCase() !== name.toLowerCase());
+  const replaced = list.length !== (SET.myThemes || []).length;
+  list.push({ name, theme: { ...THEME_DEFAULT, ...SET.theme } });
+  SET.myThemes = list; saveSettings(); inp.value = ''; buildThemePresets();
+  toast(replaced ? `Motyw „${name}” nadpisany` : `Zapisano motyw „${name}”`);
+}
+$('myThemeSave').onclick = saveMyTheme;
+$('myThemeName').addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); saveMyTheme(); } e.stopPropagation(); });
+buildThemePresets();
+$('thReset').onclick = () => { SET.theme = { ...THEME_DEFAULT }; commit(); syncThemeSliders(); buildThemePresets(); };
 function openSettings() {
   $('setTrail').value = SET.trailLen; $('setOrbit').value = SET.orbitOpacity; $('setLabel').value = SET.labelSize;
   $('setUi').value = SET.uiScale; $('setFov').value = SET.fov; $('setSens').value = SET.mouseSens; $('setZoom').value = SET.zoomSens ?? 1; $('setInvert').checked = SET.invertZoom;
