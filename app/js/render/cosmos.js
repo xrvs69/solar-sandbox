@@ -689,6 +689,65 @@ export function cosmicPos(c) {
   return eqPosKm(c[2], c[3], c[4]);
 }
 
+// ---------------------------------------------------------------- the universe in motion
+// Simulation time moves everything: the Milky Way and every disk galaxy turns (one turn of the Milky Way takes
+// ~220 million years), objects inside the Milky Way orbit its centre, Andromeda and Triangulum fall toward us,
+// galaxies near Laniakea drift toward the Great Attractor (~400 km/s), and beyond the Local Group space expands
+// with the scale factor of a flat Lambda-CDM universe (H0 67.4, Omega_m 0.315), so going back billions of years
+// the universe shrinks and going forward it grows. Positions stay heliocentric.
+const KMS_LY_YR = 3.3356e-6; // 1 km/s in light years per year
+const H0_YR = 67.4 / 3.0857e19 * 3.15576e7, OM = 0.315, OL = 0.685;
+const aOf = (tYr) => Math.cbrt(OM / OL) * Math.pow(Math.sinh(1.5 * Math.sqrt(OL) * H0_YR * tYr), 2 / 3);
+const AGE = Math.asinh(Math.sqrt(OL / OM)) / (1.5 * Math.sqrt(OL) * H0_YR); // 13.8 billion years
+export const MW_C = galDirSim([1, 0, 0]).map((x) => x * 26670 * LY); // Galactic centre from the Sun (km)
+export const MW_POLE = galDirSim([0, 0, 1]);
+const MW_VC = 230; // km/s, flat rotation curve
+const GA = eqPosKm(16.2333, -60.9, 2.2e8); // Great Attractor (Norma cluster)
+let T = 0, aRatio = 1, sunAng = 0;
+export const cosmicTime = { get years() { return T; }, get scale() { return aRatio; }, get age() { return AGE + T; } };
+export function setCosmicTime(years) {
+  T = years;
+  aRatio = Math.max(0.02, aOf(Math.max(AGE * 1e-4, AGE + T)) / aOf(AGE));
+  sunAng = -MW_VC * KMS_LY_YR * T / 26670; // the Milky Way turns clockwise seen from its north pole
+}
+// rotate v about a unit axis by angle a (Rodrigues)
+function rotAxis(v, k, a) {
+  const c = Math.cos(a), s = Math.sin(a), d = k[0] * v[0] + k[1] * v[1] + k[2] * v[2];
+  return [0, 1, 2].map((i) => v[i] * c + (k[(i + 1) % 3] * v[(i + 2) % 3] - k[(i + 2) % 3] * v[(i + 1) % 3]) * s + k[i] * d * (1 - c));
+}
+// where a point that belongs to the Milky Way (km from the Sun) is after T years: it orbits the centre at the
+// flat rotation speed, and so does the Sun, from whose place we look
+export function mwPointAt(p, own = true) {
+  const q = [p[0] - MW_C[0], p[1] - MW_C[1], p[2] - MW_C[2]];
+  const zc = q[0] * MW_POLE[0] + q[1] * MW_POLE[1] + q[2] * MW_POLE[2];
+  const r = Math.max(2000, Math.hypot(q[0] - zc * MW_POLE[0], q[1] - zc * MW_POLE[1], q[2] - zc * MW_POLE[2]) / LY);
+  const a = own ? -MW_VC * KMS_LY_YR * T / r : sunAng;
+  const qr = rotAxis(q, MW_POLE, a), c = rotAxis(MW_C, MW_POLE, sunAng);
+  return [qr[0] + c[0], qr[1] + c[1], qr[2] + c[2]];
+}
+const LOCAL = 5e6 * LY; // inside this the Local Group is bound: no expansion
+const FALLING = { m31: 110, m32: 110, m110: 110, m33: 90 }; // km/s toward us (Andromeda meets the Milky Way in ~4.5 billion years)
+export function movePos(p, id) {
+  if (!T) return p;
+  const d = Math.hypot(p[0], p[1], p[2]);
+  if (d < 1.5e5 * LY) return mwPointAt(p); // in the Milky Way
+  if (d < LOCAL) {
+    const v = FALLING[id] || 0; if (!v) return p;
+    const k = Math.max(0.002, 1 - v * KMS_LY_YR * T * LY / d); // straight in (stops at the centre)
+    return p.map((x) => x * k);
+  }
+  const out = p.map((x) => x * aRatio);
+  const g = [GA[0] - p[0], GA[1] - p[1], GA[2] - p[2]], gd = Math.hypot(...g);
+  if (d < 6e8 * LY && gd > 1e7 * LY) { // drift toward the Great Attractor, weaker far from it
+    const v = 400 * Math.min(1, 2e8 * LY / gd), m = Math.min(gd * 0.9, v * KMS_LY_YR * Math.abs(T) * LY) * Math.sign(T);
+    for (let i = 0; i < 3; i++) out[i] += g[i] / gd * m * aRatio;
+  }
+  return out;
+}
+export const cosmicPosAt = (c) => movePos(cosmicPos(c), c[0]);
+// spin of a disk galaxy (radians after T years), its own pattern: one turn every ~200-300 million years
+export const spinAngle = (radiusLy, sign = -1) => sign * MW_VC * KMS_LY_YR * T / Math.max(2000, 0.45 * radiusLy);
+
 // ---------------------------------------------------------------- building the layers
 export function buildCosmos(labelsEl, onLabelClick) {
   const root = new THREE.Group(); root.renderOrder = -5;
@@ -709,6 +768,7 @@ export function buildCosmos(labelsEl, onLabelClick) {
   for (const arr of [mw.stars, mw.dust]) for (let i = 0; i < arr.length; i += 7) arr[i] += R0; // centre at (R0, 0, 0)
   const gMW = mk('mw', mw.stars, mw.dust, { floor: 0.002 });
   orient(gMW, galDirSim([1, 0, 0]), galDirSim([0, 0, 1]));
+  gMW.userData.q0 = gMW.quaternion.clone(); gMW.userData.mw = true;
 
   // Local Group galaxies: orientation from inclination and position angle on the sky
   const skyBasis = (raH, decD) => { // line of sight, north and east on the sky (equatorial)
@@ -730,7 +790,7 @@ export function buildCosmos(labelsEl, onLabelClick) {
     const gal = build();
     const g = mk(name, gal.stars, gal.dust, { floor: 0.004 });
     skyOrient(g, ent, incl, pa);
-    g.userData.pos = cosmicPos(ent);
+    g.userData.pos = g.userData.base = cosmicPos(ent); g.userData.q0 = g.quaternion.clone(); g.userData.id = c; g.userData.spinR = ent[6];
     return g;
   };
   place('m31', 'm31', () => spiral({ seed: 31, n: 90000, radius: 95000, arms: 2, pitch: 9 * Math.PI / 180, r0: 15000, phase: 0.6, hand: 1, armFrac: 0.45, thick: 1200, bar: 0.18, barAngle: 0.6, globulars: 250 }), 77, 38);
@@ -741,7 +801,7 @@ export function buildCosmos(labelsEl, onLabelClick) {
   // M32 and M110 beside Andromeda
   for (const [id, ra, dec, r] of [['m32', 0.7116, 40.8653, 3500], ['m110', 0.6731, 41.6853, 8000]]) {
     const g = mk('d_' + id, blob({ seed: id.length * 31 + r, n: 2500, radius: r, flat: 0.8, k: 0.8 }).stars, null, { floor: 0.004 });
-    g.userData.pos = eqPosKm(ra, dec, id === 'm32' ? 2490000 : 2690000);
+    g.userData.pos = g.userData.base = eqPosKm(ra, dec, id === 'm32' ? 2490000 : 2690000); g.userData.id = id;
   }
 
   // galaxies, quasars and nebulae you can fly to: each is built the first time the camera comes near (one per frame, nearest first)
@@ -801,7 +861,8 @@ export function buildCosmos(labelsEl, onLabelClick) {
   }
   // shuffle whole points so that drawing only the first part gives a fair thinned-out sample
   const shuffle7 = (a, R) => { const n = a.length / 7; for (let i = n - 1; i > 0; i--) { const j = Math.floor(R() * (i + 1)); for (let k = 0; k < 7; k++) { const t = a[i * 7 + k]; a[i * 7 + k] = a[j * 7 + k]; a[j * 7 + k] = t; } } };
-  const shows = COSMIC.filter((c) => SPEC[c[0]]).map((c) => ({ c, spec: SPEC[c[0]], g: null, pos: cosmicPos(c), size: c[5] === 'cluster' ? Math.max(c[6], 3e6) : c[6], neb: c[5] === 'nebula' || c[5] === 'starcluster', big: c[5] === 'super' || c[5] === 'void', clu: c[5] === 'cluster', a: 0, dist: Infinity }));
+  const shows = COSMIC.filter((c) => SPEC[c[0]]).map((c) => ({ c, spec: SPEC[c[0]], g: null, pos: cosmicPos(c), size: c[5] === 'cluster' ? Math.max(c[6], 3e6) : c[6], neb: c[5] === 'nebula' || c[5] === 'starcluster', big: c[5] === 'super' || c[5] === 'void', clu: c[5] === 'cluster', a: 0, dist: Infinity, spins: ['galaxy', 'dwarf'].includes(c[5]) }));
+  for (const s of shows) s.base = s.pos;
   const buildShow = (s) => {
     const gal = s.spec[0](), R = rnd(17);
     shuffle7(gal.stars, R); shuffle7(gal.dust, R);
@@ -810,6 +871,7 @@ export function buildCosmos(labelsEl, onLabelClick) {
     for (let i = 0; i < gal.stars.length; i += 7 * 37) { ext = Math.max(ext, Math.hypot(gal.stars[i], gal.stars[i + 1], gal.stars[i + 2])); ps += gal.stars[i + 6]; }
     Object.assign(g.userData, { n, nd: gal.dust.length / 7, ps: ps / Math.ceil(n / 37), ext });
     skyOrient(g, s.c, s.spec[1], s.spec[2]);
+    g.userData.q0 = g.quaternion.clone();
     g.visible = false; root.add(g); s.g = g;
   };
 
@@ -903,13 +965,22 @@ export function buildCosmos(labelsEl, onLabelClick) {
     el.style.display = 'none';
     el.addEventListener('pointerdown', (e) => { e.stopPropagation(); e.preventDefault(); if (e.ctrlKey || e.metaKey) { document.getElementById('view')?.dispatchEvent(new PointerEvent('pointerdown', e)); return; } onLabelClick?.(c[0]); }); // Ctrl: start turning the view even on a label
     labelsEl.appendChild(el);
-    return { c, el, pos: cosmicPos(c), show: shows.find((s) => s.c === c) };
+    const p0 = cosmicPos(c);
+    return { c, el, pos: p0, base: p0, show: shows.find((s) => s.c === c) };
   });
 
   const _p = new THREE.Vector3();
   let frameN = 0;
   // camAbs: camera position in km (sim frame); origin: the current floating origin (km)
+  const _zq = new THREE.Quaternion(), _zA = new THREE.Vector3(0, 0, 1), _cl = new THREE.Vector3();
+  let lastT = NaN;
   function update(camera, origin, camAbs, focalPx, pixelRatio, W, H) {
+    if (T !== lastT) { // the universe moved: new places for everything
+      lastT = T;
+      for (const s of shows) s.pos = movePos(s.base, s.c[0]);
+      for (const l of labels) l.pos = movePos(l.base, l.c[0]);
+      for (const g of Object.values(layers)) if (g.userData.base) g.userData.pos = movePos(g.userData.base, g.userData.id);
+    }
     const D = Math.hypot(...camAbs) / LY; // camera distance from the Sun, light years
     const ss = (a, b, x) => { const t = Math.min(1, Math.max(0, (Math.log(x) - Math.log(a)) / (Math.log(b) - Math.log(a)))); return t * t * (3 - 2 * t); };
     const vis = {
@@ -954,7 +1025,13 @@ export function buildCosmos(labelsEl, onLabelClick) {
       g.visible = a > 0.002;
       if (!g.visible) continue;
       at(g, g.userData.pos || [0, 0, 0]);
-      g.scale.setScalar(LY);
+      const expands = ['web', 'gal', 'mid', 'galmid', 'far', 'galfar'].includes(name);
+      g.scale.setScalar(LY * (expands ? aRatio : 1));
+      if (g.userData.mw) { // the Milky Way turns about its centre, with the Sun riding along
+        g.quaternion.copy(g.userData.q0).multiply(_zq.setFromAxisAngle(_zA, sunAng));
+        const c = rotAxis(MW_C, MW_POLE, sunAng);
+        at(g, c); _cl.set(26670 * LY, 0, 0).applyQuaternion(g.quaternion); g.position.sub(_cl);
+      } else if (g.userData.q0 && g.userData.spinR) g.quaternion.copy(g.userData.q0).multiply(_zq.setFromAxisAngle(_zA, spinAngle(g.userData.spinR)));
       const gain = name === 'mw' ? 0.42 : name === 'web' || name === 'far' || name === 'mid' ? 0.9 : name === 'gal' || name === 'galfar' || name === 'galmid' ? 0.8 : name === 'cmb' ? 1 : 0.6;
       // an unresolved galaxy must not add up to a blinding square: keep its total light about what its size on screen allows
       let k = 1;
@@ -969,6 +1046,7 @@ export function buildCosmos(labelsEl, onLabelClick) {
     for (const s of shows) {
       const g = s.g; if (!g || s.a <= 0.002) continue;
       g.visible = true; at(g, s.pos); g.scale.setScalar(LY);
+      if (s.spins) g.quaternion.copy(g.userData.q0).multiply(_zq.setFromAxisAngle(_zA, spinAngle(s.c[6])));
       const gain = s.neb ? 0.8 : 0.6, f = focalPx / pixelRatio, dist = Math.max(1e-6, s.dist);
       const rpx = g.userData.ext * f / dist, ppx = g.userData.ps * f / dist;
       // far away a galaxy is a few pixels: draw a thinned-out sample of its points

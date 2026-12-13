@@ -49,7 +49,7 @@ import { setSurfaceRenderer, SURFACES, SB_SURFACE } from './render/surface.js';
 import { Ground, PROVIDERS, R_EARTH, dirOf } from './render/ground.js';
 import { PlanetTerrain } from './render/terrain.js';
 import { setExoRenderer, pumpExo, starSurface } from './render/exo.js';
-import { buildCosmos, COSMIC, cosmicPos, scaleName } from './render/cosmos.js';
+import { buildCosmos, COSMIC, cosmicPos, cosmicPosAt, setCosmicTime, cosmicTime, scaleName } from './render/cosmos.js';
 import { SYSTEMS, HOME, LY_KM as TLY, PC_KM } from './travel.js';
 import { trackSun, PROBES, ROVERS, probeById, probeRel, probePath, parseTraverse, setLiveState, solOf, buildProbeModel } from './probes.js';
 import { SMALL, smallById, smallPos, buildCometFx, buildBelt, beltData } from './smallbodies.js';
@@ -81,7 +81,7 @@ const skyScene = new THREE.Scene();
 const skyCam = new THREE.PerspectiveCamera(50, 1, 0.1, 1000);
 const sky = buildSky(); sky.scale.setScalar(100); skyScene.add(sky);
 let stars = null;
-buildStars('textures/stars_hyg.bin').then((p) => { stars = p; p.material.uniforms.uPR.value = pixelRatio; skyScene.add(p); });
+buildStars('textures/stars_hyg.bin', 'textures/stars_vel.bin').then((p) => { stars = p; starVelToConstellations(); p.material.uniforms.uPR.value = pixelRatio; skyScene.add(p); });
 // constellation figures and names, and planets as points of light (render/sky.js); switched in Settings > Sky
 const constel = buildConstellations(); skyScene.add(constel.lines);
 for (const L of constel.labels) { L.el.style.display = 'none'; L.shown = false; $('skyLabels').appendChild(L.el); }
@@ -153,9 +153,17 @@ const swState = { host: null, day: null, last: null }; // the swarms' host body,
 let simTime = Date.now();
 let paused = false, direction = 1;
 let warp = 3600; // s per s
-const WARP_MIN = 1, WARP_MAX = 365.25 * 86400 * 1e4; // up to 10 000 years per second
-// JavaScript dates end at ±8.64e15 ms (about the year 275 760): the clock stops just short of that
-const TIME_LIMIT = 8.6e15;
+const WARP_MIN = 1, WARP_MAX = 365.25 * 86400 * 1e9; // up to a billion years per second (the universe moves at these speeds)
+// JavaScript dates end at ±8.64e15 ms (about the year 275 760); past that the clock shows the year alone,
+// and time runs on to 100 billion years either way (the universe began 13.8 billion years ago)
+const TIME_LIMIT = 3.15576e10 * 1e11;
+const DATE_OK = (t) => Math.abs(t) < 8.6e15;
+function fmtYearFar(t) { // a year far from now, in words: "rok 1,25 mln", "1,3 mld lat p.n.e."
+  const y = 2000 + (t - Date.UTC(2000, 0, 1, 12)) / 3.15576e10, a = Math.abs(y);
+  const [v, u] = a >= 1e9 ? [a / 1e9, ' mld'] : a >= 1e6 ? [a / 1e6, ' mln'] : [a / 1e3, ' tys.'];
+  const num = v.toLocaleString('pl-PL', { maximumFractionDigits: v < 10 ? 3 : v < 100 ? 2 : 1 });
+  return y < 0 ? `${num}${u} lat p.n.e.` : `rok ${num}${u}`;
+}
 // user settings (persisted per viewer)
 const SET_DEFAULT = { constLines: false, constNames: true, constOpacity: 0.4, skyPlanets: true, trailLen: 600, orbitOpacity: 0.45, labelSize: 12, lineMode: 'body', lineColor: '#6cc7ff', fov: 50, accent: '#6cc7ff', mouseSens: 1, zoomSens: 1, invertZoom: false, uiScale: 1,
   // the speed buttons under the time slider (seconds of simulation per second), editable in Settings
@@ -1355,7 +1363,7 @@ function fmtDayShort(d) {
 function timeRoom(sign) { return Math.max(0, (sign < 0 ? simTime + TIME_LIMIT : TIME_LIMIT - simTime) / 1000); }
 function calendarEnd() {
   if (!paused) togglePause();
-  toast(`Koniec kalendarza: ${fmtDay(new Date(simTime))}. Odwróć bieg czasu (R) albo wybierz datę.`);
+  toast(`Koniec kalendarza: ${DATE_OK(simTime) ? fmtDay(new Date(simTime)) : fmtYearFar(simTime)}. Odwróć bieg czasu (R) albo wybierz datę.`);
 }
 // the measured speed under the slider: what really passes per second, and the mode the physics is in
 function showRate() {
@@ -2661,7 +2669,7 @@ $('nowBtn').onclick = nowReset;
     $('calH').value = pad(pick.getHours()); $('calM').value = pad(pick.getMinutes());
   }
   function open() {
-    pick = new Date(simTime); view = new Date(pick.getFullYear(), pick.getMonth(), 1);
+    pick = new Date(DATE_OK(simTime) ? simTime : Date.now()); view = new Date(pick.getFullYear(), pick.getMonth(), 1);
     const r = $('dateBtn').getBoundingClientRect(), pop = $('calPop');
     pop.classList.add('show'); draw();
     pop.style.left = Math.min(innerWidth - pop.offsetWidth - 8, r.right - pop.offsetWidth) + 'px';
@@ -2716,7 +2724,7 @@ function download(blob, name) {
   setTimeout(() => URL.revokeObjectURL(a.href), 5000);
 }
 function saveFile() {
-  const d = new Date(simTime).toISOString().slice(0, 10);
+  const d = DATE_OK(simTime) ? new Date(simTime).toISOString().slice(0, 10) : 'daleka-przyszlosc';
   download(new Blob([JSON.stringify(serialize())], { type: 'application/json' }), `solar-sandbox-${d}.json`);
   toast('Zapisano symulację');
 }
@@ -3213,6 +3221,25 @@ function updateVisuals(frame, dtReal, tSec) {
 }
 
 // ---------------------------------------------------------------- night sky: constellations and planets as points
+// constellation vertices are field stars: give each the velocity of its star so the figures change over the ages
+function starVelToConstellations() {
+  if (!stars || !constel?.lines) return;
+  const P = stars.geometry.attributes.position.array, V = stars.geometry.attributes.vel.array, key = (x, y, z) => `${Math.round(x * 2000)},${Math.round(y * 2000)},${Math.round(z * 2000)}`;
+  const map = new Map();
+  for (let i = 0; i < P.length; i += 3) map.set(key(P[i], P[i + 1], P[i + 2]), i);
+  const g = constel.lines.geometry, CP = g.attributes.position.array, out = new Float32Array(CP.length);
+  let hit = 0;
+  for (let i = 0; i < CP.length; i += 3) {
+    let j = map.get(key(CP[i], CP[i + 1], CP[i + 2]));
+    if (j === undefined) { // nearest field star by direction (the figures were matched to HYG stars, rounding may differ)
+      let bd = 2e-6;
+      for (let k = 0; k < P.length; k += 3) { const d = 1 - (P[k] * CP[i] + P[k + 1] * CP[i + 1] + P[k + 2] * CP[i + 2]); if (d < bd) { bd = d; j = k; } }
+    }
+    if (j !== undefined) { out[i] = V[j]; out[i + 1] = V[j + 1]; out[i + 2] = V[j + 2]; hit++; }
+  }
+  g.setAttribute('vel', new THREE.BufferAttribute(out, 3));
+  constel.velHits = hit;
+}
 const _sk = new THREE.Vector3(), _sk2 = new THREE.Vector3(), _sk3 = new THREE.Vector3(), _zeroV = new THREE.Vector3();
 function updateSky(sb, skyFade, W, H) {
   const obs = stars ? stars.material.uniforms.uObs.value : _zeroV;
@@ -3221,6 +3248,7 @@ function updateSky(sb, skyFade, W, H) {
   constel.lines.visible = on;
   const cu = constel.lines.material.uniforms;
   cu.uObs.value.copy(obs);
+  if (stars) cu.uYr.value = stars.material.uniforms.uYr.value;
   cu.uOpacity.value = (SET.constOpacity ?? 0.4) * skyFade;
   // names: hidden behind the ground you stand on and behind any planet that fills a good part of the view
   const blockers = [];
@@ -3694,9 +3722,14 @@ function loop(now) {
     recordHistory(now);
     if (frame % 5 === 0 && focus) {
       const d = new Date(simTime);
-      $('date').textContent = isNaN(d) ? '—' : fmtDay(d);
-      if (!isNaN(d)) $('dateBtnText').textContent = fmtDayShort(d);
-      $('time').textContent = isNaN(d) ? '' : d.toLocaleTimeString('pl-PL') + ' czasu lokalnego';
+      if (!DATE_OK(simTime)) {
+        $('date').textContent = fmtYearFar(simTime); $('dateBtnText').textContent = fmtYearFar(simTime);
+        const age = cosmicTime.age; $('time').textContent = age > 0 ? `Wszechświat ma ${(age / 1e9).toLocaleString('pl-PL', { maximumFractionDigits: 3 })} mld lat` : 'przed Wielkim Wybuchem';
+      } else {
+        $('date').textContent = isNaN(d) ? '—' : fmtDay(d);
+        if (!isNaN(d)) $('dateBtnText').textContent = fmtDayShort(d);
+        $('time').textContent = isNaN(d) ? '' : d.toLocaleTimeString('pl-PL') + ' czasu lokalnego';
+      }
       if (!jumpGoal) showRate();
       updateInfo();
     }
@@ -4841,9 +4874,16 @@ function updateCosmos() {
   const cp = camera.position;
   camAbsKm = [origin[0] + cp.x, origin[1] - cp.z, origin[2] + cp.y];
   const D = len(camAbsKm) / TLY;
-  if (stars) stars.material.uniforms.uObs.value.set(camAbsKm[0] / PC_KM, camAbsKm[2] / PC_KM, -camAbsKm[1] / PC_KM);
+  if (stars) {
+    stars.material.uniforms.uObs.value.set(camAbsKm[0] / PC_KM, camAbsKm[2] / PC_KM, -camAbsKm[1] / PC_KM);
+    // the stars' own motions (HYG space velocities), straight lines for up to 10 million years: past that the
+    // neighbourhood is a different set of stars anyway
+    const yr = (simTime - Date.UTC(2000, 0, 1, 12)) / 3.15576e10;
+    stars.material.uniforms.uYr.value = Math.max(-1e7, Math.min(1e7, yr));
+  }
   if (cosmos) {
     const W = window.innerWidth, H = window.innerHeight, focal = H * pixelRatio / (2 * Math.tan(THREE.MathUtils.degToRad(camera.fov / 2)));
+    setCosmicTime((simTime - Date.UTC(2000, 0, 1, 12)) / 3.15576e10);
     cosmosSky = cosmos.update(camera, origin, camAbsKm, focal, pixelRatio, W, H).sky;
   }
   if (frame % 10 === 0) {
@@ -4885,7 +4925,7 @@ function stepZoomAnim(dt) {
 // A target is a nearby star system (its stars and planets are created when you set off), a galaxy or cluster
 // of the cosmic catalogue, or the way home. The autopilot turns the camera toward it, accelerates (the speed is
 // yours to change at any time), brakes smoothly on approach and stops at a distance that frames the target.
-const COSMIC_T = COSMIC.filter((c) => c[5] !== 'label' && c[5] !== 'here').map((c) => ({ id: 'c:' + c[0], key: c[0], name: c[1], note: c[7], kind: c[5], cosmic: true, size: c[6] * TLY, pos0: cosmicPos(c), bh: c[9] || (c[0] === 'sgra' ? 'sgra' : null) }));
+const COSMIC_T = COSMIC.filter((c) => c[5] !== 'label' && c[5] !== 'here').map((c) => ({ id: 'c:' + c[0], key: c[0], name: c[1], note: c[7], kind: c[5], cosmic: true, size: c[6] * TLY, get pos0() { return cosmicPosAt(c); }, bh: c[9] || (c[0] === 'sgra' ? 'sgra' : null) }));
 const TRIP_SYS = [HOME, ...SYSTEMS];
 const tripAll = () => [...TRIP_SYS, ...COSMIC_T];
 const tripFind = (id) => tripAll().find((t) => t.id === id);

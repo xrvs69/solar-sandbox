@@ -18,11 +18,11 @@ export function buildConstellations() {
   g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
   g.setAttribute('dist', new THREE.Float32BufferAttribute(dist, 1));
   const m = new THREE.ShaderMaterial({
-    uniforms: { uObs: { value: new THREE.Vector3() }, uColor: { value: new THREE.Color(0.32, 0.5, 0.78) }, uOpacity: { value: 0.5 } },
+    uniforms: { uObs: { value: new THREE.Vector3() }, uYr: { value: 0 }, uColor: { value: new THREE.Color(0.32, 0.5, 0.78) }, uOpacity: { value: 0.5 } },
     vertexShader: /* glsl */`
-      attribute float dist; uniform vec3 uObs; varying float vA;
+      attribute float dist; attribute vec3 vel; uniform vec3 uObs; uniform float uYr; varying float vA;
       void main() {
-        vec3 p = position * dist - uObs;
+        vec3 p = position * dist + vel * uYr - uObs;
         float d = max(length(p), 1e-6);
         vA = smoothstep(0.03, 0.12, d);
         gl_Position = projectionMatrix * modelViewMatrix * vec4(p / d * 50.0, 1.0);

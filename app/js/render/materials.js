@@ -411,12 +411,12 @@ function bvToRgb(bv) {
 // to the same size and brightness everywhere, so Venus and Sirius compare as they do in the real sky.
 export function starMaterial() {
   return new THREE.ShaderMaterial({
-    uniforms: { uScale: { value: 1 }, uBright: { value: 1 }, uPR: { value: 1 }, uObs: { value: new THREE.Vector3() } },
+    uniforms: { uScale: { value: 1 }, uBright: { value: 1 }, uPR: { value: 1 }, uObs: { value: new THREE.Vector3() }, uYr: { value: 0 } },
     vertexShader: /* glsl */`
-      attribute float mag, dist; attribute vec3 color; varying vec3 vC; varying float vI;
-      uniform float uScale, uBright, uPR; uniform vec3 uObs;
+      attribute float mag, dist; attribute vec3 color, vel; varying vec3 vC; varying float vI;
+      uniform float uScale, uBright, uPR, uYr; uniform vec3 uObs;
       void main() {
-        vec3 p = position * dist - uObs;
+        vec3 p = position * dist + vel * uYr - uObs; // vel: the star's own motion, parsecs per year
         float d = max(length(p), 1e-6);
         vec3 dir = p / d;
         float m = mag + 5.0 * log(d / dist) / log(10.0);
@@ -444,8 +444,9 @@ export function starMaterial() {
 // Star field from the HYG catalogue: [direction x, y, z (three.js frame), magnitude, B-V, distance pc] per star.
 // The directions are seen from the Sun; uObs (the observer's offset from the Sun in parsecs) moves every star
 // to where it really appears from elsewhere, so the constellations shift and stars brighten as you travel.
-export async function buildStars(url) {
+export async function buildStars(url, velUrl) {
   const buf = await (await fetch(url)).arrayBuffer();
+  const vbuf = velUrl ? await fetch(velUrl).then((r) => (r.ok ? r.arrayBuffer() : null)).catch(() => null) : null;
   const f = new Float32Array(buf);
   const n = f.length / 6;
   const pos = new Float32Array(n * 3), col = new Float32Array(n * 3), mag = new Float32Array(n), dist = new Float32Array(n);
@@ -461,6 +462,8 @@ export async function buildStars(url) {
   g.setAttribute('color', new THREE.BufferAttribute(col, 3));
   g.setAttribute('mag', new THREE.BufferAttribute(mag, 1));
   g.setAttribute('dist', new THREE.BufferAttribute(dist, 1));
+  const vel = vbuf && vbuf.byteLength === n * 12 ? new Float32Array(vbuf) : new Float32Array(n * 3);
+  g.setAttribute('vel', new THREE.BufferAttribute(vel, 3));
   const m = starMaterial();
   const pts = new THREE.Points(g, m);
   pts.frustumCulled = false;
