@@ -18,6 +18,7 @@ import { buildSpaceship, shipEnvironment } from './ship.js';
 import { CATALOG, planetsOf, hostOf } from './catalog.js';
 import { colorButton } from './colorpick.js';
 import { buildConstellations, placeConstellationLabels, buildSkyPoints, ALBEDO, lambert } from './render/sky.js';
+import { ACTIONS, ACTION, comboOf, keyName, isModifier, clash } from './keys.js';
 import { stateToElements, elementsToState, frameFromPole, ECLIPTIC, COMP, defaultComp, mixRho, setFraction, tiltAxis, spinBasis, angleDeg } from './editor-math.js';
 
 // real spacecraft (see probes.js)
@@ -185,9 +186,11 @@ let origin = [0, 0, 0];
 let free = null; // free-flight camera state
 const MAX_CAM_DIST = 2e27; // km, ~200 billion ly: the whole observable universe fits in the view
 const keys = new Set();
+const FLY_KEYS = new Set();
+let keyListen = null; // the binding button waiting for a key in Settings > Klawisze
 let jumpGoal = null;
 const flashes = [];
-const pulses = []; // light flashes sent from the object editor
+const pulses = [], sounds = []; // light flashes sent from the object editor
 const TRAIL_N = 900;
 
 function makeBody(def, pos, vel, extra = {}) {
@@ -237,7 +240,7 @@ function rebuildAll() { for (const b of sim.bodies) rebuildVisual(b); }
 
 // ================================================================ setup / snapshots / undo
 function resetToDate(date, keepCam = false) {
-  clearPulses();
+  clearPulses(); clearSounds();
   for (const b of sim.bodies) detachVisual(b);
   debris.clear(); resetSwarms();
   const { states } = initialStates(date);
@@ -267,7 +270,7 @@ function serialize() {
   };
 }
 function restore(st, keepCam = true) {
-  if (st.simTime < simTime) clearPulses(); // flashes sent later than the restored moment never happened
+  if (st.simTime < simTime) { clearPulses(); clearSounds(); } // flashes sent later than the restored moment never happened
   for (const b of sim.bodies) detachVisual(b);
   debris.clear(); resetSwarms();
   const list = st.bodies.map((o) => {
@@ -1114,49 +1117,66 @@ function pickAt(x, y) {
 
 // ================================================================ input: keyboard
 const PLANET_KEYS = ['sun', 'mercury', 'venus', 'earth', 'mars', 'jupiter', 'saturn', 'uranus', 'neptune', 'pluto'];
+// Every shortcut goes through the bindings table (keys.js, Settings > Klawisze); Esc stays fixed.
+const BINDS = {}; // action id -> [combo, combo]
+let comboMap = { global: new Map(), move: new Map(), ship: new Map(), free: new Map() };
+function loadBinds() {
+  const own = SET.binds || {};
+  for (const a of ACTIONS) BINDS[a.id] = (own[a.id] || a.def).slice(0, 2);
+  comboMap = { global: new Map(), move: new Map(), ship: new Map(), free: new Map() };
+  for (const a of ACTIONS) for (const c of BINDS[a.id]) if (c) comboMap[a.ctx || 'global'].set(c, a.id);
+  FLY_KEYS.clear();
+  for (const a of ACTIONS) if (a.ctx === 'move' || a.ctx === 'ship') for (const c of BINDS[a.id]) if (c && !c.includes('+')) FLY_KEYS.add(c);
+}
+const held = (id) => BINDS[id].some((c) => c && keys.has(c));
+const SHIP_IDS = ['shUp', 'shDown', 'shYawL', 'shYawR', 'shRollL', 'shRollR'];
+// in the ship a key that also steers does not give thrust (arrow keys steer, W/S thrust)
+const heldBut = (id, ship) => BINDS[id].some((c) => c && keys.has(c) && !(ship && SHIP_IDS.some((s) => BINDS[s].includes(c))));
+const keyOf = (id) => keyName(BINDS[id]?.[0] || '');
+const tabClick = (t) => document.querySelector(`.tabs [data-tab=${t}]`)?.click();
+const actClick = (a) => document.querySelector(`[data-act=${a}]`)?.click();
+const KEY_DO = {
+  pause: () => togglePause(), faster: () => setWarp(warp * 2.5), slower: () => setWarp(warp / 2.5), reverse: () => toggleReverse(),
+  jumpF: () => jump(86400), jumpB: () => jump(-86400), jumpFY: () => jump(31557600), jumpBY: () => jump(-31557600), now: () => nowReset(),
+  focus: () => { if (free) toggleFree(); setFocus(focus); }, follow: () => $('followBtn').click(),
+  freeFly: () => { if (walk) exitWalk(); if (drive) exitDrive(true); toggleFree(); }, ship: () => toggleShip(), walk: () => actClick('walk'),
+  drive: () => { if (drive) exitDrive(false); else $('driveBtn').click(); }, lockCam: () => actClick('lock'), issCam: () => $('camBtn').click(),
+  orbits: () => toggleOpt('orbits', 'optOrbits', 'Orbity'), trails: () => toggleOpt('trails', 'optTrails', 'Ślady'), labels: () => toggleOpt('labels', 'optLabels', 'Etykiety'),
+  grid: () => toggleOpt('grid', 'optGrid', 'Siatka grawitacji'), predict: () => toggleOpt('predict', 'optPredict', 'Przewidywanie toru'),
+  hz: () => toggleOpt('hz', 'optHZ', 'Strefy życia'), hill: () => toggleOpt('hill', 'optHill', 'Sfera Hilla i granica Roche\'a'), vectors: () => toggleOpt('vectors', 'optVectors', 'Wektory prędkości i grawitacji'),
+  constLines: () => { SET.constLines = !SET.constLines; commit(); syncSkySettings(); toast(`Gwiazdozbiory: ${SET.constLines ? 'włączone' : 'wyłączone'}`); },
+  constNames: () => { SET.constNames = SET.constNames === false; commit(); syncSkySettings(); toast(`Nazwy gwiazdozbiorów: ${SET.constNames ? 'włączone' : 'wyłączone'}`); },
+  skyPlanets: () => { SET.skyPlanets = SET.skyPlanets === false; commit(); syncSkySettings(); toast(`Planety na niebie: ${SET.skyPlanets ? 'włączone' : 'wyłączone'}`); },
+  hideUi: () => document.body.classList.toggle('hide-ui'), rightPanel: () => setRightHidden(!rightHidden), full: () => actClick('full'),
+  throw: () => setThrowMode(!throwMode), lightPulse: () => lightPulse(focus), soundWave: () => soundWave(focus), burst: () => $('burstBtn').click(),
+  delete: () => { if (selection.size) deleteBodies([...selection]); else deleteFocus(); }, dup: () => duplicateFocus(), selAll: () => selectPlaced(),
+  tabObj: () => tabClick('obj'), tabAdd: () => tabClick('add'), tabCat: () => tabClick('cat'), tabScen: () => tabClick('scen'), tabTrip: () => tabClick('trip'), tabView: () => tabClick('view'),
+  settings: () => { if ($('settingsOverlay').classList.contains('show')) $('settingsOverlay').classList.remove('show'); else openSettings(); },
+  layout: () => toggleLayoutEdit(), undo: () => undo(), redo: () => redo(), save: () => saveFile(), open: () => $('fileInput').click(),
+  real: () => realReset(), shot: () => { wantShot = true; }, help: () => { buildHelpKeys(); $('helpOverlay').classList.toggle('show'); },
+};
+for (let i = 0; i < 10; i++) {
+  KEY_DO['goto' + i] = () => { const b = sim.bodies.find((x) => x.id === PLANET_KEYS[i]); if (b) setFocus(b); };
+  KEY_DO['speed' + i] = () => setFreeSpeed(i ? FLY_PRESETS[i - 1][1] : null);
+}
+loadBinds();
+const ANY_TIME = new Set(['save', 'open', 'help', 'shot', 'settings', 'full']); // work even while typing in a field
 window.addEventListener('keydown', (e) => {
+  if (keyListen) return;
   const t = e.target;
   const typing = (t.tagName === 'INPUT' && !['range', 'checkbox'].includes(t.type)) || t.tagName === 'SELECT' || t.tagName === 'TEXTAREA';
-  const ctrl = e.ctrlKey || e.metaKey;
-  if (ctrl && e.code === 'KeyZ' && !typing) { e.preventDefault(); e.shiftKey ? redo() : undo(); return; }
-  if (ctrl && e.code === 'KeyY' && !typing) { e.preventDefault(); redo(); return; }
-  if (ctrl && e.code === 'KeyS') { e.preventDefault(); saveFile(); return; }
-  if (ctrl && e.code === 'KeyO') { e.preventDefault(); $('fileInput').click(); return; }
-  if (ctrl && e.code === 'KeyD' && !typing) { e.preventDefault(); duplicateFocus(); return; }
-  if (ctrl && e.code === 'KeyA' && !typing) { e.preventDefault(); selectPlaced(); return; }
-  if (e.key === 'F1') { e.preventDefault(); $('helpOverlay').classList.toggle('show'); return; }
-  if (e.key === 'F2') { e.preventDefault(); wantShot = true; return; }
-  if (typing || ctrl || e.altKey) return;
-  const k = e.key.toLowerCase();
-  if ((free || walk || drive) && FLY_KEYS.has(e.code)) { keys.add(e.code); e.preventDefault(); return; }
-  if (free && /^(Digit|Numpad)[0-9]$/.test(e.code)) { const d = +e.code.slice(-1); setFreeSpeed(d ? FLY_PRESETS[d - 1][1] : null); e.preventDefault(); return; }
-  if (k === 'v') { if (walk) exitWalk(); if (drive) exitDrive(true); if (drive) exitDrive(true); toggleFree(); return; }
-  if (k === 'c') { toggleShip(); return; }
-  if (e.code === 'Space') { togglePause(); e.preventDefault(); }
-  else if (e.key === '+' || e.key === '=') setWarp(warp * 2.5);
-  else if (e.key === '-' || e.key === '_') setWarp(warp / 2.5);
-  else if (e.key === '.' || e.key === '>') jump(e.shiftKey ? 31557600 : 86400);
-  else if (e.key === ',' || e.key === '<') jump(-(e.shiftKey ? 31557600 : 86400));
-  else if (k === 'r') toggleReverse();
-  else if (k === 'n') nowReset();
-  else if (e.key === 'Escape' && walk) { exitWalk(); }
-  else if (e.key === 'Escape' && drive) { exitDrive(false); }
-  else if (e.key === 'Escape' && layout.editing) toggleLayoutEdit();
-  else if (e.key === 'Escape') { if (objDrag) cancelObjDrag(); else if (selection.size || inspOpen) clearSelection(); setThrowMode(false); closeCtx(); $('helpOverlay').classList.remove('show'); $('settingsOverlay').classList.remove('show'); $('calPop').classList.remove('show'); }
-  else if (e.key === 'Delete') { if (selection.size) deleteBodies([...selection]); else deleteFocus(); }
-  else if (k === 'f') { if (free) toggleFree(); setFocus(focus); }
-  else if (k === 'b') setThrowMode(!throwMode);
-  else if (k === 'h') document.body.classList.toggle('hide-ui');
-  else if (k === 'o') toggleOpt('orbits', 'optOrbits', 'Orbity');
-  else if (k === 't') toggleOpt('trails', 'optTrails', 'Ślady');
-  else if (k === 'l') toggleOpt('labels', 'optLabels', 'Etykiety');
-  else if (k === 'g') toggleOpt('grid', 'optGrid', 'Siatka grawitacji');
-  else if (k === 'y') { SET.constLines = !SET.constLines; commit(); syncSkySettings(); toast(`Gwiazdozbiory: ${SET.constLines ? 'włączone' : 'wyłączone'}`); }
-  else if (k === 'p') toggleOpt('predict', 'optPredict', 'Przewidywanie toru');
-  else if (k === 'j') toggleOpt('hz', 'optHZ', 'Strefy życia');
-  else if (k === 'u') toggleOpt('hill', 'optHill', 'Sfera Hilla i granica Roche\'a');
-  else if (k === 'k') toggleOpt('vectors', 'optVectors', 'Wektory prędkości i grawitacji');
-  else if (/^[0-9]$/.test(e.key)) { const b = sim.bodies.find((x) => x.id === PLANET_KEYS[+e.key]); if (b) setFocus(b); }
+  if (e.key === 'Escape') {
+    if (walk) exitWalk(); else if (drive) exitDrive(false); else if (layout.editing) toggleLayoutEdit();
+    else { if (objDrag) cancelObjDrag(); else if (selection.size || inspOpen) clearSelection(); setThrowMode(false); closeCtx(); $('helpOverlay').classList.remove('show'); $('settingsOverlay').classList.remove('show'); $('calPop').classList.remove('show'); }
+    return;
+  }
+  const combo = comboOf(e);
+  if (!typing && (free || walk || drive) && FLY_KEYS.has(e.code) && !e.ctrlKey && !e.metaKey && !e.altKey) { keys.add(e.code); e.preventDefault(); return; }
+  if (e.repeat && !['faster', 'slower', 'jumpF', 'jumpB', 'jumpFY', 'jumpBY'].includes(comboMap.global.get(combo))) { if (comboMap.global.has(combo)) e.preventDefault(); return; }
+  const id = (free && comboMap.free.get(combo)) || comboMap.global.get(combo);
+  if (!id || (typing && !ANY_TIME.has(id))) return;
+  e.preventDefault();
+  KEY_DO[id]?.();
 });
 function toggleOpt(key, id, name) { S[key] = !S[key]; $(id).checked = S[key]; applyOpts(); toast(`${name}: ${S[key] ? 'włączone' : 'wyłączone'}`); }
 
@@ -2301,6 +2321,81 @@ function addPlanets(s) {
 $('burstBtn').onclick = () => explodeBody(focus);
 $('ringsBtn').onclick = () => { $('ringOn').checked = !focus.def.rings; $('ringOn').onchange({ target: $('ringOn') }); };
 $('pulseBtn').onclick = () => lightPulse(focus);
+// ---- sound wave: sound needs a medium, so the front runs only through the atmosphere (or a star's outer layers)
+// and stops at its edge, where the vacuum begins. Speeds are typical values near the surface.
+const SOUND_ATM = { earth: 0.343, mars: 0.24, venus: 0.41, titan: 0.194 }; // km/s
+const GIANTS = { jupiter: [1.1, 5000], saturn: [0.8, 5000], uranus: [0.65, 4000], neptune: [0.65, 4000] }; // km/s, atmosphere top (km)
+function soundLayers(b) {
+  const R = sim.rad[b.index];
+  if (b.blackHole) return { why: 'Czarna dziura nie ma ośrodka, w którym mógłby biec dźwięk.' };
+  if (b.star) return { layers: [[R + 2000, 8, 'fotosfera i chromosfera'], [R * 3, 150, 'korona']], what: 'zewnętrzne warstwy gwiazdy' };
+  const g = GIANTS[b.def?.id];
+  if (g) return { layers: [[R + g[1], g[0], 'atmosfera']], what: 'atmosferę' };
+  const k = atmoOf(b);
+  if (k === 'none') {
+    const rock = 6; // km/s, P waves in rock
+    return { why: `${b.name} nie ma atmosfery: dźwięk nie wychodzi w próżnię. W samej skale fala biegnie ok. ${rock} km/s i przechodzi przez całe ciało w ${fmtTime(2 * R / rock)}.` };
+  }
+  const f = b.atmF || 1, H = (BODIES.find((d) => d.id === k)?.atmosphere?.height || 100) * Math.max(0.3, 1 + 0.15 * Math.log10(f));
+  return { layers: [[R + H, SOUND_ATM[k] || 0.3, 'atmosfera']], what: 'atmosferę' };
+}
+// radius of the front after t seconds, walking through the layers
+function soundRadius(p, t) {
+  let r = p.r0, left = t;
+  for (const [to, c] of p.layers) {
+    const need = (to - r) / c;
+    if (left <= need) return { r: r + left * c, done: false, c };
+    left -= need; r = to;
+  }
+  return { r, done: true, c: 0 };
+}
+function soundWave(b) {
+  if (!aliveB(b)) return;
+  const L = soundLayers(b);
+  if (!L.layers) { toast(L.why); return; }
+  if (sounds.length >= 4) removeSound(sounds[0]);
+  const mat = pulseMat(); mat.uniforms.uC.value.setRGB(1, 0.72, 0.38);
+  const mesh = new THREE.Mesh(PULSE_GEO, mat); mesh.frustumCulled = false; mesh.renderOrder = 5; scene.add(mesh);
+  const edgeMat = pulseMat(); edgeMat.uniforms.uC.value.setRGB(0.55, 0.6, 0.7);
+  const edge = new THREE.Mesh(PULSE_GEO, edgeMat); edge.frustumCulled = false; edge.renderOrder = 4; scene.add(edge);
+  const el = document.createElement('div'); el.className = 'pulse-label sound'; $('labels').appendChild(el);
+  sounds.push({ id: b.id, b, t0: simTime, r0: sim.rad[b.index], layers: L.layers, mesh, edge, el, name: b.name, endReal: 0 });
+  const top = L.layers[L.layers.length - 1][0] - sim.rad[b.index];
+  const tAll = L.layers.reduce((s, [to, c], i) => s + (to - (i ? L.layers[i - 1][0] : sim.rad[b.index])) / c, 0);
+  toast(`Fala dźwięku z: ${b.name}. Biegnie przez ${L.what} (${fmtDist(top)}) w ${fmtTime(tAll)}, potem próżnia: tam dźwięk się zatrzymuje. Światło przebyłoby tę drogę w ${top / C_KMS < 1 ? (top / C_KMS * 1000).toFixed(2).replace('.', ',') + ' ms' : fmtTime(top / C_KMS)}.${!paused && tAll / Math.abs(warp) < 4 ? ' Przy obecnym tempie czasu potrwa to chwilę: zwolnij czas (np. 1 min / s), żeby to zobaczyć.' : ''}`);
+}
+function removeSound(p) { for (const m of [p.mesh, p.edge]) { scene.remove(m); m.material.dispose(); } p.el.remove(); sounds.splice(sounds.indexOf(p), 1); }
+function updateSounds() {
+  const now = performance.now();
+  for (const p of [...sounds]) {
+    const t = (simTime - p.t0) / 1000;
+    p.b = sim.bodies.includes(p.b) ? p.b : bodyById(p.id);
+    if (t < 0 || !p.b) { removeSound(p); continue; }
+    const { r, done, c } = soundRadius(p, t), top = p.layers[p.layers.length - 1][0];
+    if (done && !p.endReal) p.endReal = now;
+    const fade = p.endReal ? Math.max(0, 1 - (now - p.endReal) / 5000) : 1;
+    if (p.endReal && fade <= 0) { removeSound(p); continue; }
+    toThree(sub(sim.pos(p.b.index), origin), p.mesh.position); p.edge.position.copy(p.mesh.position);
+    p.mesh.scale.setScalar(r); p.edge.scale.setScalar(top);
+    const camD = camera.position.distanceTo(p.mesh.position);
+    // the wave weakens as it climbs into thinner air
+    const thin = 1 - 0.75 * (r - p.r0) / Math.max(top - p.r0, 1e-9);
+    p.mesh.material.uniforms.uA.value = Math.min(1, Math.max(0.2, 3 * r / Math.max(camD, 1))) * thin * fade;
+    p.edge.material.uniforms.uA.value = 0.12 * fade;
+    _pr.setFromMatrixColumn(camera.matrixWorld, 1);
+    _pv.copy(p.mesh.position).addScaledVector(_pr, r).project(camera);
+    const vis = _pv.z < 1 && Math.abs(_pv.x) < 1.2 && Math.abs(_pv.y) < 1.2;
+    p.el.style.display = vis ? '' : 'none';
+    if (vis) {
+      p.el.style.transform = `translate(${((_pv.x + 1) / 2 * window.innerWidth).toFixed(1)}px, ${((1 - _pv.y) / 2 * window.innerHeight).toFixed(1)}px) translate(-50%, -150%)`;
+      p.el.style.opacity = fade.toFixed(2);
+      if (frame % 6 === 0) p.el.textContent = done ? `dźwięk z ${p.name}: koniec ośrodka na ${fmtDist(top - p.r0)}, dalej próżnia i cisza`
+        : `dźwięk z ${p.name}: ${fmtTime(t)} · ${fmtDist(r - p.r0)} · ${(c * 1000).toFixed(0)} m/s`;
+    }
+  }
+}
+function clearSounds() { while (sounds.length) removeSound(sounds[0]); }
+$('soundBtn').onclick = () => soundWave(focus);
 $('moonsBtn').onclick = () => addMoons(focus);
 $('planetsBtn').onclick = () => addPlanets(focus);
 
@@ -3586,7 +3681,7 @@ function loop(now) {
       updateBelts();
       updateGrid();
       drawDebris();
-      updateFlashes(dtReal); updateFx(dtReal); updatePulses();
+      updateFlashes(dtReal); updateFx(dtReal); updatePulses(); updateSounds();
       updateSelectionUI();
       updateTools(dtReal);
     }
@@ -3617,7 +3712,7 @@ applyOpts();
 updateUndoButtons();
 initHD();
 $('driveBtn').onclick = () => { if (focus?.def?.probe) enterDrive(focus.def.probe); };
-window.__solar = { skyDebug: () => skyDebug(), get SET() { return SET; }, commitSettings: () => { commit(); }, get simTime() { return simTime; }, get rateAvg() { return rateAvg; }, get fastOn() { return fastOn; }, renderer, get belts() { return belts; }, advanceRaw: (sec, chunk = 86400) => { let left = sec; while (left > 0) { const pre = swarmPre(); const d = sim.advance(Math.min(chunk, left), 1e9); debris.advance(sim, d); simTime += d * 1000; left -= d; processEvents(); swarmPost(pre); } }, spawnPresetAt: (id, rel, vel, refId) => { const b = spawnPreset(PRESETS.find((p) => p.id === id), rel, vel, bodyById(refId || 'sun')); afterStructureChange(); return b.id; }, get drive() { return drive; }, enterDrive: (...a) => enterDrive(...a), exitDrive: () => exitDrive(false), enterWalk: (la, lo, id) => enterWalk(la, lo, '', bodyById(id)), latLonAt: (x, y, id) => latLonAt(x, y, bodyById(id)), get terrQ() { return terrQ; }, camPos: () => camera.position.toArray(), get terrains() { return terrains; }, focusNow: (id, d) => { const b = sim.bodies.find((x) => x.id === id); focus = b; transition = null; cam.dist = cam.distT = d || b.radius * 4; buildInfo(); }, sim, scene, get focus() { return focus; }, setFocus, cam, setWarp, togglePause, resetToDate, S, api, undo, redo, debris, composer, jump, get selection() { return selection; }, get pred() { return predShown; }, trip: { start: (id) => startTrip(id), get state() { return trip; }, lock: (id) => lockOn(id), scale: (i) => zoomToScale(i), get cosmos() { return cosmos; }, materialize: (id) => materialize(tripFind(id)) }, spawnCatalog: (id, rel) => { const b = spawnPreset(CATALOG.find((c) => c.id === id), rel || [0, 0, 0], [0, 0, 0]); afterStructureChange(); return b.id; }, get free() { return free; }, get walk() { return walk; }, walkSet: (o) => { if (walk) Object.assign(walk, o); }, get ground() { return ground; }, shipView: (x, y, z, rx, ry) => { shipGroup.position.set(x, y, z); if (free?.ship) { free.ship.fixView = [x, y, z, rx, ry]; } } };
+window.__solar = { get sounds() { return sounds; }, get pulses() { return pulses; }, skyDebug: () => skyDebug(), get SET() { return SET; }, commitSettings: () => { commit(); }, get simTime() { return simTime; }, get rateAvg() { return rateAvg; }, get fastOn() { return fastOn; }, renderer, get belts() { return belts; }, advanceRaw: (sec, chunk = 86400) => { let left = sec; while (left > 0) { const pre = swarmPre(); const d = sim.advance(Math.min(chunk, left), 1e9); debris.advance(sim, d); simTime += d * 1000; left -= d; processEvents(); swarmPost(pre); } }, spawnPresetAt: (id, rel, vel, refId) => { const b = spawnPreset(PRESETS.find((p) => p.id === id), rel, vel, bodyById(refId || 'sun')); afterStructureChange(); return b.id; }, get drive() { return drive; }, enterDrive: (...a) => enterDrive(...a), exitDrive: () => exitDrive(false), enterWalk: (la, lo, id) => enterWalk(la, lo, '', bodyById(id)), latLonAt: (x, y, id) => latLonAt(x, y, bodyById(id)), get terrQ() { return terrQ; }, camPos: () => camera.position.toArray(), get terrains() { return terrains; }, focusNow: (id, d) => { const b = sim.bodies.find((x) => x.id === id); focus = b; transition = null; cam.dist = cam.distT = d || b.radius * 4; buildInfo(); }, sim, scene, get focus() { return focus; }, setFocus, cam, setWarp, togglePause, resetToDate, S, api, undo, redo, debris, composer, jump, get selection() { return selection; }, get pred() { return predShown; }, trip: { start: (id) => startTrip(id), get state() { return trip; }, lock: (id) => lockOn(id), scale: (i) => zoomToScale(i), get cosmos() { return cosmos; }, materialize: (id) => materialize(tripFind(id)) }, spawnCatalog: (id, rel) => { const b = spawnPreset(CATALOG.find((c) => c.id === id), rel || [0, 0, 0], [0, 0, 0]); afterStructureChange(); return b.id; }, get free() { return free; }, get walk() { return walk; }, walkSet: (o) => { if (walk) Object.assign(walk, o); }, get ground() { return ground; }, shipView: (x, y, z, rx, ry) => { shipGroup.position.set(x, y, z); if (free?.ship) { free.ship.fixView = [x, y, z, rx, ry]; } } };
 // pre-compile the shaders used by collision fragments and flashes so the first impact does not hitch
 try {
   const warm = buildVisual({ id: 'frag_warm', gen: 1, radius: 1, color: '#c98a5a', GM: 1, def: { type: 'custom', procedural: { base: '#6b4a34', light: '#d8a070', dark: '#2a1a12', craters: 0.4 } } }, quality);
@@ -3862,13 +3957,92 @@ $('setSkyPlanets').onchange = (e) => { SET.skyPlanets = e.target.checked; commit
 bindRange('setConstOp', 'constOpacity');
 document.querySelectorAll('#setLineMode button').forEach((b) => { b.onclick = () => { SET.lineMode = b.dataset.v; commit(); }; });
 // resets only the open tab
-const RESET_KEYS = { view: ['trailLen', 'orbitOpacity', 'lineMode', 'lineColor', 'constLines', 'constNames', 'constOpacity', 'skyPlanets'], ui: ['labelSize', 'uiScale'], theme: ['accent'], time: ['warpPresets'], cam: ['fov', 'mouseSens', 'zoomSens', 'invertZoom'] };
+const RESET_KEYS = { view: ['trailLen', 'orbitOpacity', 'lineMode', 'lineColor', 'constLines', 'constNames', 'constOpacity', 'skyPlanets'], ui: ['labelSize', 'uiScale'], theme: ['accent'], time: ['warpPresets'], cam: ['fov', 'mouseSens', 'zoomSens', 'invertZoom'], keys: ['binds'] };
 $('setReset').onclick = () => {
   const tab = $('setReset').dataset.st || 'view';
   for (const k of RESET_KEYS[tab]) SET[k] = Array.isArray(SET_DEFAULT[k]) ? [...SET_DEFAULT[k]] : SET_DEFAULT[k];
   if (tab === 'theme') SET.theme = { ...THEME_DEFAULT };
+  if (tab === 'keys') { delete SET.binds; loadBinds(); }
   openSettings(); saveSettings(); syncViewZoom(); buildWarpChips();
 };
+// Settings > Klawisze: two keys per action; a key taken by another action of the same kind moves over to this one
+function saveBinds() {
+  const own = {};
+  for (const a of ACTIONS) if (BINDS[a.id].join('|') !== a.def.slice(0, 2).join('|')) own[a.id] = BINDS[a.id].filter(Boolean);
+  SET.binds = own; saveSettings(); loadBinds();
+}
+function setBind(id, slot, combo) {
+  const a = ACTION[id];
+  if (combo) for (const b of ACTIONS) {
+    if (b.id === id || !clash(a, b)) continue;
+    const i = BINDS[b.id].indexOf(combo);
+    if (i >= 0) { BINDS[b.id].splice(i, 1); toast(`${keyName(combo)}: zabrano z akcji „${b.label}”`); }
+  }
+  const list = BINDS[id].slice(); list[slot] = combo || '';
+  BINDS[id] = list.filter(Boolean);
+  saveBinds(); buildKeyList();
+}
+function buildKeyList() {
+  const box = $('keyList'), q = ($('keySearch').value || '').trim().toLowerCase();
+  box.innerHTML = '';
+  let g = null;
+  for (const a of ACTIONS) {
+    const names = BINDS[a.id].map(keyName);
+    if (q && !(a.label + ' ' + a.g + ' ' + names.join(' ')).toLowerCase().includes(q)) continue;
+    if (a.g !== g) { g = a.g; const h = document.createElement('h4'); h.textContent = g; box.appendChild(h); }
+    const row = document.createElement('div'); row.className = 'key-row';
+    const lb = document.createElement('span'); lb.textContent = a.label; row.appendChild(lb);
+    for (const slot of [0, 1]) {
+      const b = document.createElement('button'); b.className = 'key-cap' + (BINDS[a.id][slot] ? '' : ' empty');
+      b.textContent = BINDS[a.id][slot] ? names[slot] : '—';
+      b.title = 'Kliknij i naciśnij klawisz';
+      b.onclick = () => startKeyListen(b, a.id, slot);
+      row.appendChild(b);
+    }
+    const def = a.def.slice(0, 2).join('|'), changed = BINDS[a.id].join('|') !== def;
+    const r = document.createElement('button'); r.className = 'key-reset icon-btn'; r.innerHTML = icon('restore'); r.title = 'Przywróć domyślne: ' + (a.def.map(keyName).join(', ') || 'brak');
+    r.style.visibility = changed ? '' : 'hidden';
+    r.onclick = () => { for (const c of a.def) setBind(a.id, 9, ''); BINDS[a.id] = []; a.def.slice(0, 2).forEach((c, i) => setBind(a.id, i, c)); };
+    row.appendChild(r);
+    box.appendChild(row);
+  }
+  if (!box.children.length) box.innerHTML = '<p class="dim">Nic nie pasuje do wyszukiwania.</p>';
+}
+function startKeyListen(btn, id, slot) {
+  stopKeyListen();
+  btn.classList.add('listen'); btn.textContent = 'Naciśnij klawisz…';
+  const a = ACTION[id], allowMod = a.ctx === 'move' || a.ctx === 'ship';
+  const onKey = (e) => {
+    e.preventDefault(); e.stopImmediatePropagation();
+    if (e.code === 'Escape') { stopKeyListen(); buildKeyList(); return; }
+    if (e.code === 'Backspace' && !e.ctrlKey && !e.shiftKey && !e.altKey) { stopKeyListen(); setBind(id, slot, ''); return; }
+    if (isModifier(e.code) && !allowMod) return; // wait for the full combination
+    let c = comboOf(e);
+    if (allowMod) c = e.code; // held keys are single physical keys
+    stopKeyListen(); setBind(id, slot, c);
+  };
+  keyListen = { btn, onKey };
+  window.addEventListener('keydown', onKey, true);
+}
+function stopKeyListen() {
+  if (!keyListen) return;
+  window.removeEventListener('keydown', keyListen.onKey, true);
+  keyListen.btn.classList.remove('listen'); keyListen = null;
+}
+$('keySearch').addEventListener('input', buildKeyList);
+$('keySearch').addEventListener('keydown', (e) => e.stopPropagation());
+{ const o = openSettings; openSettings = function () { o(); stopKeyListen(); $('keySearch').value = ''; buildKeyList(); }; }
+// the help window lists the current keys
+function buildHelpKeys() {
+  const dls = document.querySelectorAll('#helpOverlay .cols dl');
+  if (!dls.length) return;
+  const show = ['pause', 'faster', 'slower', 'reverse', 'jumpF', 'jumpB', 'now', 'undo', 'redo', 'save', 'open', 'delete', 'dup', 'focus', 'throw', 'freeFly', 'ship', 'walk',
+    'orbits', 'trails', 'labels', 'grid', 'constLines', 'predict', 'hz', 'hill', 'vectors', 'hideUi', 'rightPanel', 'lightPulse', 'soundWave', 'settings', 'shot', 'full'];
+  const rows = show.filter((id) => BINDS[id].length).map((id) => `<dt>${BINDS[id].map(keyName).join(' / ')}</dt><dd>${ACTION[id].label.toLowerCase()}</dd>`);
+  const half = Math.ceil(rows.length / 2);
+  dls[0].innerHTML = rows.slice(0, half).join('');
+  dls[1].innerHTML = rows.slice(half).join('') + `<dt>${['mvFwd', 'mvLeft', 'mvBack', 'mvRight'].map(keyOf).join('/')}</dt><dd>ruch w locie, na powierzchni i łazikiem</dd><dt>Mysz</dt><dd>LPM obrót · PPM rozglądanie · kółko zoom · 2× klik skup</dd><dt>Wszystkie</dt><dd>Ustawienia › Klawisze</dd>`;
+}
 $('settingsClose').onclick = $('settingsDone').onclick = () => $('settingsOverlay').classList.remove('show');
 $('settingsOverlay').onclick = (e) => { if (e.target.id === 'settingsOverlay') e.currentTarget.classList.remove('show'); };
 hydrateIcons();
@@ -3882,6 +4056,12 @@ const layout = initLayout([
   { id: 'timebar', el: $('timebar'), name: 'Pasek czasu', minW: 760, minH: 108, fixedH: true },
   { id: 'flyhud', el: $('flyHud'), name: 'Panel lotu', minW: 460, minH: 120, fixedH: true },
 ]);
+{ // time bar: hide history, then jump, when the bar is too narrow for all five groups
+  const tb = $('timebar');
+  const fit = () => { const w = tb.getBoundingClientRect().width / (parseFloat(document.body.style.zoom) || 1);
+    tb.classList.toggle('tb-n1', w < 1160); tb.classList.toggle('tb-n2', w < 870); };
+  new ResizeObserver(fit).observe(tb); fit();
+}
 function toggleLayoutEdit() {
   const fh = $('flyHud'); if (!fh.dataset.built) buildFreeHud(fh);
   const on = layout.toggleEdit();
@@ -4147,10 +4327,10 @@ function groundUnder(b, lat, lon) {
 function placeWalkCamera(e, q, dt) {
   const w = walk;
   // movement on the surface
-  const f = (keys.has('KeyW') || keys.has('ArrowUp') ? 1 : 0) - (keys.has('KeyS') || keys.has('ArrowDown') ? 1 : 0);
-  const r = (keys.has('KeyD') || keys.has('ArrowRight') ? 1 : 0) - (keys.has('KeyA') || keys.has('ArrowLeft') ? 1 : 0);
-  const u = (keys.has('KeyE') || keys.has('PageUp') ? 1 : 0) - (keys.has('KeyQ') || keys.has('PageDown') ? 1 : 0);
-  const run = keys.has('ShiftLeft') || keys.has('ShiftRight') ? 6 : 1;
+  const f = (held('mvFwd') ? 1 : 0) - (held('mvBack') ? 1 : 0);
+  const r = (held('mvRight') ? 1 : 0) - (held('mvLeft') ? 1 : 0);
+  const u = (held('mvUp') ? 1 : 0) - (held('mvDown') ? 1 : 0);
+  const run = held('mvRun') ? 6 : 1;
   const R0 = sim.rad[e.index];
   const sp = Math.max(0.0014, w.alt * 0.9) * run; // km/s: walking pace on the ground, faster higher up
   if (f || r) {
@@ -4250,9 +4430,9 @@ function updateDrive(b, T, q, dt) {
   const d = drive, R = T.R, Rm = R * 1000;
   dt = Math.min(dt, 0.1);
   // controls
-  const f = (keys.has('KeyW') || keys.has('ArrowUp') ? 1 : 0) - (keys.has('KeyS') || keys.has('ArrowDown') ? 1 : 0);
-  const r = (keys.has('KeyD') || keys.has('ArrowRight') ? 1 : 0) - (keys.has('KeyA') || keys.has('ArrowLeft') ? 1 : 0);
-  const brake = keys.has('KeyX');
+  const f = (held('mvFwd') ? 1 : 0) - (held('mvBack') ? 1 : 0);
+  const r = (held('mvRight') ? 1 : 0) - (held('mvLeft') ? 1 : 0);
+  const brake = held('mvStop');
   const target = brake ? 0 : f * d.max * (f < 0 ? 0.5 : 1);
   const acc = Math.max(0.02, d.max * 0.5) * (brake ? 3 : 1);
   d.speed += Math.max(-acc * dt, Math.min(acc * dt, target - d.speed));
@@ -4358,7 +4538,7 @@ $('drExit').onclick = () => exitDrive(false);
 $('drWalk').onclick = () => { if (!drive) return; const d = drive; exitDrive(true); enterWalk(d.lat / DEG_, d.lon / DEG_, d.p.name, d.body); walk.heading = d.heading; walk.lat += Math.cos(d.heading + Math.PI / 2) * 3e-3 / d.body.def.radius; };
 
 // ---------------------------------------------------------------- free flight (WASD / arrows + mouse)
-const FLY_KEYS = new Set(['KeyX', 'KeyW', 'KeyA', 'KeyS', 'KeyD', 'KeyQ', 'KeyE', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'ShiftLeft', 'ShiftRight', 'PageUp', 'PageDown']);
+
 const C_KMS = 299792.458, LY_KM = 9.4607e12, AU_KM = 1.495978707e8;
 const FLY_PRESETS = [['1 km/s', 1], ['100 km/s', 100], ['c', C_KMS], ['1000 c', 1000 * C_KMS], ['1 AU/s', AU_KM], ['1 rok św./s', LY_KM], ['100 lat św./s', 100 * LY_KM], ['10 tys. lat św./s', 1e4 * LY_KM], ['1 mln lat św./s', 1e6 * LY_KM]];
 const free0 = { fixed: null }; // remembered between flights
@@ -4477,13 +4657,13 @@ function updateFreeCamera(dt) {
   let abs = add(fp, free.rel);
   const near = nearestSurface(abs);
   const alt = Math.max(near.d, 0.001);
-  const boost = (keys.has('ShiftLeft') || keys.has('ShiftRight') ? 8 : 1);
+  const boost = (held('mvRun') ? 8 : 1);
   // auto: km/s scaled by distance to the nearest surface; fixed: the speed the user picked
   const target = (free.fixed || Math.max(0.02, alt * 0.7) * free.mult) * boost;
   const sh0 = !!free.ship;
-  const f = (keys.has('KeyW') || (!sh0 && keys.has('ArrowUp')) ? 1 : 0) - (keys.has('KeyS') || (!sh0 && keys.has('ArrowDown')) ? 1 : 0);
-  const r = (keys.has('KeyD') || keys.has('ArrowRight') ? 1 : 0) - (keys.has('KeyA') || keys.has('ArrowLeft') ? 1 : 0);
-  const u = (keys.has('KeyE') || keys.has('PageUp') ? 1 : 0) - (keys.has('KeyQ') || keys.has('PageDown') ? 1 : 0);
+  const f = (heldBut('mvFwd', sh0) ? 1 : 0) - (heldBut('mvBack', sh0) ? 1 : 0);
+  const r = (held('mvRight') ? 1 : 0) - (held('mvLeft') ? 1 : 0);
+  const u = (held('mvUp') ? 1 : 0) - (held('mvDown') ? 1 : 0);
   const moving = f || r || u;
   if (trip && moving) endTrip('Autopilot wyłączony, sterujesz ręcznie');
   if (moving || trip) free.pivot = free.pivotArr = null;
@@ -4554,10 +4734,10 @@ function toggleShip() {
 function shipStep(dt, vmax, boost, f, r, u) {
   const sh = free.ship;
   if (f) sh.thr = Math.max(-0.25, Math.min(1, sh.thr + f * dt * 1.6));
-  if (keys.has('KeyX')) sh.thr = 0;
+  if (held('mvStop')) sh.thr = 0;
   // arrow keys steer (pitch / yaw), A/D roll; mouse drag steers directly (freeLook)
-  const pitch = (keys.has('ArrowDown') ? 1 : 0) - (keys.has('ArrowUp') ? 1 : 0), yaw = (keys.has('ArrowLeft') ? 1 : 0) - (keys.has('ArrowRight') ? 1 : 0);
-  const roll = (keys.has('KeyD') ? 1 : 0) - (keys.has('KeyA') ? 1 : 0);
+  const pitch = (held('shDown') ? 1 : 0) - (held('shUp') ? 1 : 0), yaw = (held('shYawL') ? 1 : 0) - (held('shYawR') ? 1 : 0);
+  const roll = (held('shRollR') ? 1 : 0) - (held('shRollL') ? 1 : 0);
   if (pitch) { _fv.set(1, 0, 0).applyQuaternion(free.quat); _fq.setFromAxisAngle(_fv, -pitch * dt * 1.1); free.quat.premultiply(_fq); }
   if (yaw) { _fv.set(0, 1, 0).applyQuaternion(free.quat); _fq.setFromAxisAngle(_fv, yaw * dt * 1.1); free.quat.premultiply(_fq); sh.yawV = Math.max(-1.5, Math.min(1.5, sh.yawV - yaw * dt * 4)); }
   if (roll) { _fv.set(0, 0, -1).applyQuaternion(free.quat); _fq.setFromAxisAngle(_fv, -roll * dt * 1.8); free.quat.premultiply(_fq); }

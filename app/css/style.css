@@ -218,8 +218,10 @@ body.hide-ui #skyLabels { display: block; }
 .help-card dd { margin: 0; }
 .credits { color: var(--dim); font-size: 11px; margin: 16px 0 0; }
 
-@media (max-width: 1250px) { #timebar { grid-template-columns: 160px auto 1fr 164px; } .histbox { display: none; } }
-@media (max-width: 950px) { #timebar { grid-template-columns: 150px auto 1fr; } .jumpbox { display: none; } }
+/* the bar drops groups by its own width (it can be resized in layout mode), so nothing ever spills over its edge */
+#timebar.tb-n1 { grid-template-columns: 160px auto minmax(0, 1fr) 164px; } #timebar.tb-n1 .histbox { display: none; }
+#timebar.tb-n2 { grid-template-columns: 150px auto minmax(0, 1fr); } #timebar.tb-n2 .jumpbox { display: none; }
+#timebar { z-index: 12; }
 
 /* --------------------------------------------------------- v0.3: icons, switches, actions, tooltips */
 .ico { width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; flex: none; }
@@ -772,3 +774,30 @@ body.hide-ui #rightToggle { display: none; }
 .cw-foot { padding: var(--s2) var(--s3); font-size: var(--fs-xs); line-height: 1.4; }
 .cam-btn { display: flex; align-items: center; justify-content: center; gap: var(--s2); }
 .cam-btn .ico { width: 16px; height: 16px; }
+
+/* v0.22.2: Settings keeps one size on every tab (content scrolls); the catalogue list fills the side panel to its bottom */
+.settings-card { height: min(720px, 86vh); }
+.settings-body { flex: 1 1 auto; min-height: 0; overflow-y: auto; scrollbar-gutter: stable; }
+.settings-body::-webkit-scrollbar { width: 8px; } .settings-body::-webkit-scrollbar-thumb { background: var(--bg-3); border-radius: 8px; }
+.settings-tabs.itabs button { flex: 1 1 0; }
+[data-pane=cat].pane.active { display: flex; flex-direction: column; }
+[data-pane=cat] > * { flex: none; }
+#catList { flex: 1 1 auto; max-height: none; min-height: 160px; }
+#catDetail { max-height: 45%; overflow-y: auto; }
+
+/* object actions: 3 x 3 */
+.actions { grid-template-columns: repeat(3, 1fr); }
+.pulse-label.sound { color: #ffc98a; }
+/* Settings > Klawisze */
+.keys-head { display: flex; flex-direction: column; gap: var(--s2); position: sticky; top: 0; z-index: 2; padding: var(--s1) 0 var(--s2); background: var(--bg-solid, #0b0f18); }
+.keys-head input { width: 100%; height: var(--h-md); }
+.keys-head .dim { font-size: var(--fs-xs); }
+#keyList h4 { margin-top: var(--s4); }
+.key-row { display: grid; grid-template-columns: 1fr 112px 112px 28px; gap: var(--s2); align-items: center; min-height: 34px; padding: 2px 0; }
+.key-row > span { font-size: var(--fs-md); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.key-cap { height: 28px; min-width: 0; padding: 0 var(--s2); font-size: var(--fs-sm); font-weight: 600; font-variant-numeric: tabular-nums; border-radius: var(--r-sm);
+  background: var(--field); border: 1px solid var(--line-2); color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.key-cap.empty { color: var(--dim); font-weight: 400; }
+.key-cap.listen { border-color: var(--accent); color: var(--accent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 22%, transparent); }
+.key-reset { width: 28px; height: 28px; min-width: 0; padding: 0; }
+.key-reset .ico { width: 14px; height: 14px; }

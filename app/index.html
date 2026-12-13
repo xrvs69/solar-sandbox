@@ -91,6 +91,7 @@
         <button id="toBHBtn" class="act" title="Zapadnięcie do czarnej dziury o tej samej masie"><i data-icon="hole"></i><span>Czarna dziura</span></button>
         <button id="burstBtn" class="act" title="Rozbij obiekt na odłamki, które rozlatują się szybciej niż prędkość ucieczki"><i data-icon="burst"></i><span>Rozbij</span></button>
         <button id="pulseBtn" class="act" title="Wyślij z obiektu sferę światła i zobacz, jak daleko dociera w czasie symulacji"><i data-icon="pulse"></i><span>Błysk światła</span></button>
+        <button id="soundBtn" class="act" title="Wyślij z obiektu falę dźwiękową: biegnie tylko w atmosferze, w próżni się zatrzymuje"><i data-icon="sound"></i><span>Fala dźwięku</span></button>
         <button id="moonsBtn" class="act" title="Dodaj kilka księżyców na stabilnych orbitach kołowych"><i data-icon="moons"></i><span>Dodaj księżyce</span></button>
         <button id="planetsBtn" class="act" title="Dodaj układ planet na orbitach kołowych wokół gwiazdy"><i data-icon="system"></i><span>Dodaj planety</span></button>
         <button id="ringsBtn" class="act" title="Dodaj lub usuń pierścienie (szczegóły na stronie Budowa)"><i data-icon="rings"></i><span>Pierścienie</span></button>
@@ -365,7 +366,7 @@
 <div id="settingsOverlay" class="overlay">
   <div class="panel settings-card">
     <div class="settings-head"><h2>Ustawienia</h2><button class="icon-btn" id="settingsClose" title="Zamknij (Esc)"><i data-icon="close"></i></button></div>
-    <div class="itabs settings-tabs" id="setTabs"><button data-st="view" class="active"><i data-icon="t_view"></i><span>Widok</span></button><button data-st="ui"><i data-icon="t_ui"></i><span>Interfejs</span></button><button data-st="theme"><i data-icon="t_look"></i><span>Kolory okien</span></button><button data-st="time"><i data-icon="t_clock"></i><span>Czas</span></button><button data-st="cam"><i data-icon="t_cam"></i><span>Kamera</span></button></div>
+    <div class="itabs settings-tabs" id="setTabs"><button data-st="view" class="active"><i data-icon="t_view"></i><span>Widok</span></button><button data-st="ui"><i data-icon="t_ui"></i><span>Interfejs</span></button><button data-st="theme"><i data-icon="t_look"></i><span>Kolory okien</span></button><button data-st="time"><i data-icon="t_clock"></i><span>Czas</span></button><button data-st="cam"><i data-icon="t_cam"></i><span>Kamera</span></button><button data-st="keys"><i data-icon="t_keys"></i><span>Klawisze</span></button></div>
     <div class="settings-body">
       <section data-st="view">
         <h4>Trajektorie i ślady</h4>
@@ -426,6 +427,10 @@
         <div class="srow"><span>Czułość myszy <b id="setSensVal"></b></span><input id="setSens" type="range" min="0.3" max="2.5" step="0.1"></div>
         <div class="srow"><span>Czułość zoomu (kółko) <b id="setZoomVal"></b></span><input id="setZoom" type="range" min="0.1" max="10" step="0.1"></div>
         <label class="switch"><span>Odwróć kierunek zoomu</span><input id="setInvert" type="checkbox"></label>
+      </section>
+      <section data-st="keys">
+        <div class="keys-head"><input id="keySearch" type="text" placeholder="Szukaj akcji lub klawisza…"><span class="dim">Kliknij pole i naciśnij nowy klawisz. Esc anuluje, Backspace czyści.</span></div>
+        <div id="keyList"></div>
       </section>
     </div>
     <div class="settings-foot"><button id="setReset" class="ghost">Przywróć domyślne</button><button id="settingsDone" class="primary">Gotowe</button></div>
