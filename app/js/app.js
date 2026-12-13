@@ -2466,11 +2466,13 @@ const ISS_PLAYLIST = 'PL2aBZuCeDwlQMf6xMgQAUAY_nbHAgW5jz'; // nasa.gov/live > Sp
 // Why the old window stayed blank: YouTube's player refuses to run inside a page whose own address is not a web
 // address (our app is solar://app), whatever Referer header is sent (error 153, "player configuration"). In the
 // app the stream now runs in a <webview>, a page of its own with an https referrer; in a browser it stays an iframe.
-const ISS_SOURCES = [
-  ['ISS na żywo (Ziemia z orbity)', 'https://www.youtube.com/embed/fO9e9jnhYK8?autoplay=1&mute=1&rel=0&modestbranding=1', 'https://www.youtube.com/watch?v=fO9e9jnhYK8'],
-  ['Kamery ISS (NASA)', `https://www.youtube.com/embed/videoseries?list=${ISS_PLAYLIST}&autoplay=1&mute=1&rel=0&modestbranding=1`, `https://www.youtube.com/playlist?list=${ISS_PLAYLIST}`],
-  ['Kanał NASA na żywo', 'https://www.youtube.com/embed/live_stream?channel=UCLA_DiR1FfKNvjuUpBHmylQ&autoplay=1&mute=1&rel=0', 'https://www.youtube.com/@NASA/streams'],
-];
+// One source: NASA's own 24/7 stream "Live Video from the International Space Station (Official NASA Stream)".
+// Checked 2026-12: NASA has no live ISS video outside YouTube any more (the Ustream/IBM "Live_ISS_Stream" channel is
+// off the air, HDEV ended in 2019, the NASA TV HLS channels were retired with NASA+). The stream's video id changes
+// whenever NASA restarts it, so the app looks it up on NASA's channel each time (main.js iss:resolve) and falls
+// back to the channel's live page.
+const ISS_NASA_LIVE = 'https://www.youtube.com/@NASA/live';
+const ISS_SOURCES = [['NASA: ISS na żywo', 'https://www.youtube.com/embed/live_stream?channel=UCLA_DiR1FfKNvjuUpBHmylQ&autoplay=1&mute=1&rel=0', ISS_NASA_LIVE]];
 let issSrc = 0;
 const camWin = document.createElement('div');
 camWin.id = 'camWin'; camWin.className = 'panel';
@@ -2481,15 +2483,22 @@ camWin.innerHTML = `<div class="cw-head"><span class="cw-live">NA ŻYWO</span><b
   <div class="cw-foot dim">Widok z kamer na zewnątrz stacji. Gdy ISS jest po nocnej stronie Ziemi, obraz jest ciemny; przy braku łączności NASA pokazuje planszę.</div>`;
 document.body.appendChild(camWin);
 camWin.addEventListener('pointerdown', (e) => e.stopPropagation());
-function loadIssStream() {
+async function loadIssStream() {
   const v = camWin.querySelector('.cw-video'), url = ISS_SOURCES[issSrc][1];
   v.innerHTML = '';
   if (IS_ELECTRON) {
+    let page = ISS_SOURCES[issSrc][2];
+    const tok = (loadIssStream.tok = (loadIssStream.tok || 0) + 1);
+    v.innerHTML = '<div class="cw-err"><span>Szukam transmisji NASA…</span></div>';
+    try { const id = await window.solar.issResolve?.(); if (id) page = 'https://www.youtube.com/watch?v=' + id; } catch { /* channel page then */ }
+    if (tok !== loadIssStream.tok) return;
+    v.innerHTML = '';
+    ISS_SOURCES[issSrc][2] = page;
     // The desktop app opens the ordinary YouTube page (not the embedded player): embeds refuse to play inside an app
     // (errors 150/152/153: no web origin, embedding turned off by the channel), the full page always plays.
     // On a video page everything but the player is hidden, so the window shows just the picture.
     const w = document.createElement('webview');
-    w.setAttribute('src', ISS_SOURCES[issSrc][2]); w.setAttribute('partition', 'persist:isscam'); w.setAttribute('allowpopups', '');
+    w.setAttribute('src', page); w.setAttribute('partition', 'persist:isscam'); w.setAttribute('allowpopups', '');
     w.setAttribute('useragent', navigator.userAgent.replace(/\s(Electron|solar[\w-]*|Solar Sandbox)\/\S+/gi, ''));
     const PLAYER_CSS = `html.ss-player, html.ss-player body { overflow: hidden !important; background: #000 !important; }
       html.ss-player #masthead-container, html.ss-player #secondary, html.ss-player #below, html.ss-player #guide, html.ss-player ytd-mini-guide-renderer,
@@ -2499,6 +2508,12 @@ function loadIssStream() {
       w.executeJavaScript(`(() => { const on = location.hostname.endsWith('youtube.com') && location.pathname === '/watch';
         document.documentElement.classList.toggle('ss-player', on);
         if (on) { const v = document.querySelector('video'); if (v) { v.muted = true; v.play().catch(() => {}); } }
+        if (!window.__ssAd) window.__ssAd = setInterval(() => { // an advert that slips through: skip it at once
+          const p = document.getElementById('movie_player');
+          if (!p || !p.classList.contains('ad-showing')) return;
+          document.querySelector('.ytp-ad-skip-button, .ytp-ad-skip-button-modern, .ytp-skip-ad-button')?.click();
+          const av = p.querySelector('video'); if (av && isFinite(av.duration) && av.duration > 0) av.currentTime = av.duration;
+        }, 300);
         setTimeout(() => window.dispatchEvent(new Event('resize')), 60); return on; })()`).catch(() => {});
     };
     w.addEventListener('dom-ready', () => { w.insertCSS(PLAYER_CSS).catch(() => {}); fit(); setTimeout(fit, 1500); setTimeout(fit, 4000); });
@@ -2512,9 +2527,10 @@ function loadIssStream() {
 }
 function issStreamError(msg) {
   const v = camWin.querySelector('.cw-video'), d = document.createElement('div'); d.className = 'cw-err';
-  d.innerHTML = `<b></b><span>Spróbuj drugiego źródła poniżej albo otwórz transmisję w przeglądarce.</span>`; d.firstChild.textContent = msg; v.appendChild(d);
+  d.innerHTML = `<b></b><span>Otwórz transmisję w przeglądarce przyciskiem w nagłówku okna.</span>`; d.firstChild.textContent = msg; v.appendChild(d);
 }
-ISS_SOURCES.forEach(([name], i) => { const b = document.createElement('button'); b.textContent = name; b.onclick = () => { issSrc = i; loadIssStream(); }; camWin.querySelector('.cw-src').appendChild(b); });
+if (ISS_SOURCES.length > 1) ISS_SOURCES.forEach(([name], i) => { const b = document.createElement('button'); b.textContent = name; b.onclick = () => { issSrc = i; loadIssStream(); }; camWin.querySelector('.cw-src').appendChild(b); });
+else camWin.querySelector('.cw-src').remove();
 function openIssCam(fromXY) {
   if (!camWin.querySelector('.cw-video').firstChild) loadIssStream();
   camWin.classList.add('show');
@@ -2800,7 +2816,26 @@ function buildWarpChips() {
   const box = $('warpChips'); box.innerHTML = '';
   for (const w of warpPresets()) { const b = document.createElement('button'); b.textContent = fmtPreset(w); b.dataset.w = w; b.title = fmtRate(w); b.onclick = () => setWarp(w); box.appendChild(b); }
   setWarp(warp);
+  fitWarpChips();
 }
+// only as many speed buttons as fit in one row: drop the one whose neighbours are closest (on a log scale) until the
+// row fits, so the shown ones stay evenly spread from the slowest to the fastest; the rest stay on the slider
+function fitWarpChips() {
+  const box = $('warpChips'), bs = [...box.querySelectorAll('button[data-w]')];
+  if (!box.clientWidth) return;
+  box.classList.add('measure'); bs.forEach((b) => { b.hidden = false; });
+  let shown = bs.slice();
+  while (shown.length > 3 && box.scrollWidth > box.clientWidth + 1) {
+    let best = 1, bestGap = Infinity;
+    for (let i = 1; i < shown.length - 1; i++) {
+      const g = Math.log(+shown[i + 1].dataset.w / +shown[i - 1].dataset.w);
+      if (g < bestGap) { bestGap = g; best = i; }
+    }
+    shown[best].hidden = true; shown.splice(best, 1);
+  }
+  box.classList.remove('measure');
+}
+new ResizeObserver(() => fitWarpChips()).observe($('warpChips'));
 buildWarpChips();
 $('warpChips').addEventListener('wheel', (e) => { if (e.currentTarget.scrollWidth > e.currentTarget.clientWidth) { e.preventDefault(); e.currentTarget.scrollLeft += e.deltaY || e.deltaX; } }, { passive: false });
 $('warpSlider').oninput = (e) => setWarp(WARP_MIN * Math.pow(WARP_MAX / WARP_MIN, e.target.value / 1000));
@@ -6368,7 +6403,7 @@ function updateCometFx(b, v) {
 // ================================================================ belts and clouds of small particles
 // With WebGL2 float render targets every belt is a GPU swarm (swarm.js): Kepler orbits while nothing disturbs them,
 // direct integration under black holes, stars and passing planets when something does. Without them: fixed Kepler orbits.
-const BELTS = { main: [9000, 0.75, 0.45, 4.6], trojan: [2600, 0.75, 0.45, 5.6], kuiper: [14000, 2.0, 0.45, 210], oort: [24000, 1.3, 0.3, 1.0e5] }; // count, alpha, dim, outer edge (AU)
+const BELTS = { main: [9000, 0.75, 0.45, 4.6], trojan: [2600, 0.75, 0.45, 5.6], kuiper: [14000, 2.0, 0.45, 210], oort: [36000, 0.85, 0.22, 2.0e5] }; // count, alpha, dim, outer edge (AU)
 swarmsOn = swarmSupported(renderer);
 for (const [k, [n, alpha, dim, rMax]] of Object.entries(BELTS)) {
   belts[k] = swarmsOn ? new Swarm(renderer, { ...beltData(k, n), alpha, dim, rMax }) : { points: buildBelt(k, n) };

@@ -85,6 +85,13 @@ function createWindow() {
     if (!h.Referer || !/^https?:/.test(h.Referer)) h.Referer = 'https://www.youtube.com/';
     cb({ requestHeaders: h });
   });
+  // no adverts in the camera window: ad servers and YouTube's ad endpoints are refused for this session only
+  const AD = /(^|\.)(doubleclick\.net|googlesyndication\.com|googleadservices\.com|google-analytics\.com|imasdk\.googleapis\.com)$/;
+  camSes.webRequest.onBeforeRequest((d, cb) => {
+    let u; try { u = new URL(d.url); } catch { return cb({}); }
+    const ad = AD.test(u.hostname) || (/youtube\.com$/.test(u.hostname) && /^\/(pagead|api\/stats\/ads|ptracking|get_midroll_info)/.test(u.pathname));
+    cb({ cancel: ad });
+  });
   camSes.setPermissionRequestHandler((_wc, perm, cb) => cb(perm === 'fullscreen' || perm === 'media'));
   win.webContents.setWindowOpenHandler(({ url }) => { if (/^https:\/\//.test(url)) shell.openExternal(url); return { action: 'deny' }; });
   // the only <webview> is the ISS live camera: no preload, no Node, sandboxed, and only YouTube pages
@@ -104,6 +111,27 @@ app.on('web-contents-created', (_e, wc) => {
   if (wc.getType() === 'webview') wc.setWindowOpenHandler(({ url }) => { if (/^https:\/\//.test(url)) shell.openExternal(url); return { action: 'deny' }; });
 });
 
+// the id of NASA's 24/7 ISS stream, read from NASA's channel (it changes whenever NASA restarts the stream)
+let issId = null, issAt = 0;
+ipcMain.handle('iss:resolve', async () => {
+  if (issId && Date.now() - issAt < 3600e3) return issId;
+  for (const url of ['https://www.youtube.com/@NASA/streams', 'https://www.youtube.com/@NASA/live']) {
+    try {
+      const r = await net.fetch(url, { headers: { 'User-Agent': CHROME_UA, 'Accept-Language': 'en-US,en;q=0.8', Cookie: 'SOCS=CAI; CONSENT=YES+' } });
+      if (!r.ok) continue;
+      const html = await r.text();
+      // a video whose title names the space station and that is live now
+      const re = /"videoId":"([\w-]{11})"/g; let m;
+      while ((m = re.exec(html))) {
+        const near = html.slice(m.index, m.index + 3000);
+        if (/International Space Station/i.test(near) && /(BADGE_STYLE_TYPE_LIVE_NOW|"isLive":true|watching)/.test(near)) { issId = m[1]; issAt = Date.now(); return issId; }
+      }
+      const canon = html.match(/<link rel="canonical" href="https:\/\/www\.youtube\.com\/watch\?v=([\w-]{11})"/);
+      if (canon && /International Space Station/i.test(html.slice(0, 200000))) { issId = canon[1]; issAt = Date.now(); return issId; }
+    } catch { /* offline: the channel page then */ }
+  }
+  return null;
+});
 ipcMain.handle('hd:status', () => {
   try { return fs.readdirSync(HD_DIR()).filter((f) => !f.endsWith('.part')); } catch { return []; }
 });

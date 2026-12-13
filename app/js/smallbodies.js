@@ -153,12 +153,17 @@ export function beltData(kind, count) {
       a = 5.2 + (R() - 0.5) * 0.3; e = rayleigh(R, 0.06); inc = rayleigh(R, 12);
       const L = JUP_L0 + (R() < 0.6 ? 60 : -60) + (R() - 0.5) * 50; // L4 leads by 60°, L5 trails
       M = L - node - peri; c = [0.55, 0.42, 0.34];
-    } else if (kind === 'oort') { // Oort cloud: flattened inner (Hills) cloud, isotropic outer cloud; thermal eccentricities
-      const inner = R() < 0.3;
-      a = inner ? 2000 * Math.pow(10, R()) : 20000 * Math.pow(5, R());
-      e = Math.min(Math.sqrt(R()), 0.9, 1 - 60 / a); // perihelia stay beyond the planets
-      inc = inner ? rayleigh(R, 25) : Math.acos(1 - 2 * R()) / DEG;
-      c = inner ? [0.58, 0.62, 0.7] : [0.5, 0.56, 0.68]; size = 0.5 + R() * 0.6;
+    } else if (kind === 'oort') {
+      // Oort cloud as one smooth cloud: number density ~ r^-3.5 (Duncan, Quinn & Tremaine 1987 / Dones et al. 2004),
+      // i.e. a distributed as a^-1.5, from 1 500 AU outwards; no edge, the galactic tide thins it out past ~100 000 AU.
+      // The inner (Hills) cloud is flattened toward the planets' plane and turns isotropic gradually with distance.
+      const lo = 1500, hi = 2.0e5;
+      do { const u = R(); a = 1 / Math.pow(1 / Math.sqrt(lo) - u * (1 / Math.sqrt(lo) - 1 / Math.sqrt(hi)), 2); }
+      while (a > 6e4 && R() > Math.exp(-(a - 6e4) / 6e4)); // tidal stripping: soft fall-off, no wall
+      e = Math.min(Math.sqrt(R()), 0.9, 1 - 60 / a); // thermal eccentricities, perihelia beyond the planets
+      const iso = Math.min(1, Math.max(0, Math.log10(a / 3000) / Math.log10(25000 / 3000)));
+      inc = R() < iso ? Math.acos(1 - 2 * R()) / DEG : rayleigh(R, 25);
+      const blue = 0.62 + 0.08 * (1 - iso); c = [0.5 + 0.08 * (1 - iso), 0.56 + 0.06 * (1 - iso), blue + 0.02]; size = 0.45 + R() * 0.55;
     } else { // Kuiper belt + scattered disc
       const t = R();
       if (t < 0.25) { a = 39.4 + (R() - 0.5) * 0.4; e = 0.1 + R() * 0.2; inc = rayleigh(R, 10); c = [0.62, 0.55, 0.52]; } // plutinos (3:2 with Neptune)

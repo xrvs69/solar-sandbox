@@ -945,3 +945,17 @@ body.dock-panels #left .pn-grip, body.dock-panels #right .pn-grip { display: non
 /* small windows: side panels narrower, settings use the whole height */
 @media (max-width: 1100px) { #left { width: 210px; } #right { width: 300px; } }
 @media (max-height: 760px) { .settings-card { height: 92vh; max-height: 92vh; } }
+
+/* speed buttons: never cut off (the ones that don't fit are dropped, see fitWarpChips) */
+#warpChips { overflow: hidden; }
+#warpChips button[hidden] { display: none; }
+#warpChips.measure button { flex: 0 0 auto; }
+
+/* layout mode: panels stick to any screen edge; the outline shows where the panel will go */
+.pn-snap { display: none; position: fixed; z-index: 70; pointer-events: none; border: 2px solid var(--tab-on, #6cc7ff); border-radius: var(--r-md);
+  background: color-mix(in srgb, var(--tab-on, #6cc7ff) 16%, transparent); box-shadow: 0 0 0 1px rgba(0,0,0,.4), 0 0 24px color-mix(in srgb, var(--tab-on, #6cc7ff) 35%, transparent);
+  transition: left .12s, top .12s, width .12s, height .12s; }
+.pn.pn-dock-left { border-radius: 0 var(--r-md) var(--r-md) 0; border-left: 0; }
+.pn.pn-dock-right { border-radius: var(--r-md) 0 0 var(--r-md); border-right: 0; }
+.pn.pn-dock-top { border-radius: 0 0 var(--r-md) var(--r-md); border-top: 0; }
+.pn.pn-dock-bottom { border-radius: var(--r-md) var(--r-md) 0 0; border-bottom: 0; }

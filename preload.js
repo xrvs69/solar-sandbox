@@ -1,5 +1,6 @@
 const { contextBridge, ipcRenderer } = require('electron');
 contextBridge.exposeInMainWorld('solar', {
+  issResolve: () => ipcRenderer.invoke('iss:resolve'),
   live: (url, opts) => ipcRenderer.invoke('live:fetch', url, opts || {}),
   prefs: { all: () => ipcRenderer.sendSync('prefs:all'), set: (key, val) => ipcRenderer.send('prefs:set', key, val) },
   hd: {
