@@ -134,6 +134,7 @@ label.chk kbd { margin-left: auto; }
   display: grid; grid-template-columns: 176px auto minmax(300px, 1fr) 172px 264px; align-items: center; gap: 0; padding: 0 var(--s2); }
 #timebar > * { min-width: 0; padding: 0 var(--s4); }
 #timebar > * + * { border-left: 1px solid var(--line); }
+#timebar > .pn-rz, #timebar > .pn-grip, #timebar > .pn-cover { border-left: 0; padding: 0; } /* layout handles are not groups: no hairline through the buttons */
 #timebar > .tctl { align-self: stretch; }
 #clockBtn { all: unset; box-sizing: border-box; cursor: pointer; display: flex; flex-direction: column; justify-content: center; gap: 3px; align-self: stretch; padding: 0 var(--s4); border-radius: var(--r-md); }
 #clockBtn:hover #date { color: var(--accent); }
