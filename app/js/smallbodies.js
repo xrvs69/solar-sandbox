@@ -135,19 +135,35 @@ function rayleigh(R, s) { return s * Math.sqrt(-2 * Math.log(1 - R() * 0.9999));
 function rngSeed(seed) { let s = seed | 0; return () => { s = (s + 0x6D2B79F5) | 0; let t = Math.imul(s ^ (s >>> 15), 1 | s); t ^= t + Math.imul(t ^ (t >>> 7), 61 | t); return ((t ^ (t >>> 14)) >>> 0) / 4294967296; }; }
 const JUP_L0 = 34.396, JUP_DL = 0.0830853; // mean longitude of Jupiter (deg, deg/day)
 
-export function buildBelt(kind, count) {
-  const R = rngSeed(kind === 'main' ? 11 : kind === 'trojan' ? 23 : 37);
+// orbital elements of a belt's particles: el (a AU, e, i rad, size), an (node, peri, mean anomaly at J2000, 0), col (rgb)
+export function beltData(kind, count) {
+  const R = rngSeed(kind === 'main' ? 11 : kind === 'trojan' ? 23 : kind === 'oort' ? 53 : 37);
   const el = new Float32Array(count * 4), an = new Float32Array(count * 4), col = new Float32Array(count * 3);
   for (let k = 0; k < count; k++) {
     let a, e, inc, node = R() * 360, peri = R() * 360, M = R() * 360, c = [0.62, 0.56, 0.5], size = 0.6 + R() * 0.9;
-    if (kind === 'main') {
-      do { a = 2.1 + R() * 1.2; } while ([2.502, 2.825, 2.958, 3.279].some((g) => Math.abs(a - g) < 0.018) || (a > 3.0 && R() < 0.4));
+    if (kind === 'main' && R() < 0.04) { // Hildas: 3:2 resonance with Jupiter (resonant angle 3 lambda_J - 2 lambda - varpi librates about 0), a triangle with corners at L3, L4, L5
+      a = 3.970 + (R() - 0.5) * 0.04; e = 0.08 + R() * 0.22; inc = rayleigh(R, 8);
+      const lam = R() * 360, varpi = 3 * JUP_L0 - 2 * lam + (R() - 0.5) * 40;
+      peri = varpi - node; M = lam - varpi; c = [0.6, 0.5, 0.42];
+    } else if (kind === 'main') {
+      do { a = 2.1 + R() * 1.2; } while ([2.502, 2.825, 2.958, 3.279].some((g) => Math.abs(a - g) < 0.03) || (a > 3.0 && R() < 0.4));
       e = Math.min(0.3, rayleigh(R, 0.09)); inc = rayleigh(R, 7);
       const t = R(); c = a < 2.5 && t < 0.5 ? [0.75, 0.66, 0.55] : [0.5, 0.48, 0.46];
     } else if (kind === 'trojan') {
       a = 5.2 + (R() - 0.5) * 0.3; e = rayleigh(R, 0.06); inc = rayleigh(R, 12);
       const L = JUP_L0 + (R() < 0.6 ? 60 : -60) + (R() - 0.5) * 50; // L4 leads by 60°, L5 trails
       M = L - node - peri; c = [0.55, 0.42, 0.34];
+    } else if (kind === 'oort') {
+      // Oort cloud as one smooth cloud: number density ~ r^-3.5 (Duncan, Quinn & Tremaine 1987 / Dones et al. 2004),
+      // i.e. a distributed as a^-1.5, from 1 500 AU outwards; no edge, the galactic tide thins it out past ~100 000 AU.
+      // The inner (Hills) cloud is flattened toward the planets' plane and turns isotropic gradually with distance.
+      const lo = 1500, hi = 2.0e5;
+      do { const u = R(); a = 1 / Math.pow(1 / Math.sqrt(lo) - u * (1 / Math.sqrt(lo) - 1 / Math.sqrt(hi)), 2); }
+      while (a > 6e4 && R() > Math.exp(-(a - 6e4) / 6e4)); // tidal stripping: soft fall-off, no wall
+      e = Math.min(Math.sqrt(R()), 0.9, 1 - 60 / a); // thermal eccentricities, perihelia beyond the planets
+      const iso = Math.min(1, Math.max(0, Math.log10(a / 3000) / Math.log10(25000 / 3000)));
+      inc = R() < iso ? Math.acos(1 - 2 * R()) / DEG : rayleigh(R, 25);
+      const blue = 0.62 + 0.08 * (1 - iso); c = [0.5 + 0.08 * (1 - iso), 0.56 + 0.06 * (1 - iso), blue + 0.02]; size = 0.45 + R() * 0.55;
     } else { // Kuiper belt + scattered disc
       const t = R();
       if (t < 0.25) { a = 39.4 + (R() - 0.5) * 0.4; e = 0.1 + R() * 0.2; inc = rayleigh(R, 10); c = [0.62, 0.55, 0.52]; } // plutinos (3:2 with Neptune)
@@ -158,13 +174,18 @@ export function buildBelt(kind, count) {
     an[k * 4] = node * DEG; an[k * 4 + 1] = peri * DEG; an[k * 4 + 2] = ((M % 360 + 360) % 360) * DEG; an[k * 4 + 3] = 0;
     col.set(c, k * 3);
   }
+  return { el, an, col };
+}
+
+export function buildBelt(kind, count) {
+  const { el, an, col } = beltData(kind, count);
   const geo = new THREE.BufferGeometry();
   geo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(count * 3), 3));
   geo.setAttribute('el', new THREE.BufferAttribute(el, 4));
   geo.setAttribute('an', new THREE.BufferAttribute(an, 4));
   geo.setAttribute('color', new THREE.BufferAttribute(col, 3));
   const mat = new THREE.ShaderMaterial({
-    uniforms: { uDays: { value: 0 }, uScale: { value: AU }, uPx: { value: 1 }, uAlpha: { value: kind === 'kuiper' ? 2.0 : 0.75 } },
+    uniforms: { uDays: { value: 0 }, uScale: { value: AU }, uPx: { value: 1 }, uAlpha: { value: kind === 'kuiper' ? 2.0 : kind === 'oort' ? 1.2 : 0.75 } },
     vertexShader: /* glsl */`
       attribute vec4 el; attribute vec4 an; attribute vec3 color;
       uniform float uDays, uScale, uPx; varying vec3 vC; varying float vA;

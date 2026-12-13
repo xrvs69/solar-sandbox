@@ -2,6 +2,8 @@
 // Values are rounded literature values (NASA Exoplanet Archive, SIMBAD and others). Where a planet's
 // mass or radius has not been measured, it is estimated from the other value and marked est: true.
 import { AU } from './data.js';
+import { NEAR16 } from './near16.js';
+import { NEAR16_PLANETS } from './near16-planets.js';
 
 export const M_SUN_GM = 1.32712440018e11; // km^3/s^2
 export const M_EARTH_GM = 398600.4;
@@ -305,7 +307,7 @@ function fmtR(km) { return km >= AU * 0.1 ? fmt(km / AU) + ' AU' : km >= 1e6 ? f
 for (const [id, name, m, rkm, T, fx, kind, note, d] of EXOTIC) {
   const GM = m * M_SUN_GM, bh = T === 0;
   CATALOG.push({ id: 'cat_' + id, key: id, cat: 'exotic', name, GM, radius: bh ? 2 * GM / C2 : rkm, teff: bh ? undefined : T,
-    star: !bh, blackHole: bh, fx, agn: bh ? AGN[id] : undefined, color: bh ? '#9ad0ff' : tempColor(Math.min(T, 40000)), kind, note,
+    star: !bh, blackHole: bh, fx, agn: bh ? AGN[id] : undefined, brownDwarf: kind === 'brązowy karzeł', color: bh ? '#9ad0ff' : tempColor(Math.min(T, 40000)), kind, note,
     sub: `${kind} · ${m >= 1e6 ? (m / 1e6).toLocaleString('pl-PL', { maximumFractionDigits: 0 }) + ' mln M☉' : fmt(m) + ' M☉'}${bh ? '' : ' · r = ' + fmtR(rkm)} · ${d >= 1e9 ? (d / 1e9).toLocaleString('pl-PL') + ' mld' : d.toLocaleString('pl-PL')} lat św.` });
 }
 for (const [id, name, m, r, kind, note] of EXOTIC_PLANETS) {
@@ -313,6 +315,23 @@ for (const [id, name, m, r, kind, note] of EXOTIC_PLANETS) {
   CATALOG.push({ id: 'cat_' + id, cat: 'exotic', name, GM: m * M_EARTH_GM, radius: r * R_EARTH, color: id === 'tres2b' ? '#1a1414' : look.color,
     procedural: id === 'tres2b' ? { base: '#0d0a0a', light: '#3a1a14', dark: '#000', craters: 0, bands: 0.6 } : look.procedural, kind, note,
     sub: `${KIND_PL[kind]} · ${fmt(m)} M⊕ · ${fmt(r)} R⊕` });
+}
+// every star within 16 pc (near16.js): presets for the travel tab, made into bodies when you fly there
+for (const [id, , name, x, y, z, sp, kind, T, r, m, ids] of NEAR16) {
+  const ly = Math.hypot(x, y, z) * 3.26156;
+  CATALOG.push({ id: 'cat_n16_' + id, key: 'n16_' + id, cat: 'near', name, GM: m * M_SUN_GM, radius: r * R_SUN, teff: T, star: true,
+    color: tempColor(Math.max(T, 1000)), kind, note: ids, whiteDwarf: kind === 'biały karzeł', brownDwarf: kind === 'brązowy karzeł', spect: sp,
+    sub: `${kind}${sp ? ' ' + sp : ''} · ${fmt(m)} M☉ · ${r < 0.05 ? Math.round(r * R_SUN).toLocaleString('pl-PL') + ' km' : fmt(r) + ' R☉'} · ${T} K · ${ly.toLocaleString('pl-PL', { maximumFractionDigits: 1 })} lat św.` });
+}
+// their known planets (near16-planets.js), hosted by the star's preset so travel and materialize find them
+{
+  const byName = new Map();
+  for (const r of NEAR16) for (const n of [r[2], r[2].replace('Gliese ', 'Gl '), ...r[11].split(' · ')]) if (n && !byName.has(n)) byName.set(n, 'n16_' + r[0]);
+  for (const [host, ...rest] of NEAR16_PLANETS) {
+    const key = byName.get(host);
+    if (!key) { console.warn('near16-planets: no star', host); continue; }
+    CATALOG.push(planetPreset([key, ...rest]));
+  }
 }
 export const planetsOf = (key) => CATALOG.filter((c) => c.cat === 'planet' && c.host === key).sort((x, y) => x.a - y.a);
 export const hostOf = (p) => CATALOG.find((c) => c.cat === 'star' && c.key === p.host);

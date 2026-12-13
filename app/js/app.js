@@ -17,6 +17,9 @@ import { load as loadPref, save as savePref } from './store.js';
 import { buildSpaceship, shipEnvironment } from './ship.js';
 import { CATALOG, planetsOf, hostOf } from './catalog.js';
 import { colorButton } from './colorpick.js';
+import { buildConstellations, placeConstellationLabels, buildSkyPoints, ALBEDO, lambert } from './render/sky.js';
+import { ACTIONS, ACTION, comboOf, keyName, isModifier, clash } from './keys.js';
+import { stateToElements, elementsToState, frameFromPole, ECLIPTIC, COMP, defaultComp, mixRho, setFraction, tiltAxis, spinBasis, angleDeg } from './editor-math.js';
 
 // real spacecraft (see probes.js)
 const PROBE_AIM = Object.fromEntries(PROBES.map((p) => [p.id, p.aim]));
@@ -46,10 +49,11 @@ import { setSurfaceRenderer, SURFACES, SB_SURFACE } from './render/surface.js';
 import { Ground, PROVIDERS, R_EARTH, dirOf } from './render/ground.js';
 import { PlanetTerrain } from './render/terrain.js';
 import { setExoRenderer, pumpExo, starSurface } from './render/exo.js';
-import { buildCosmos, COSMIC, cosmicPos, scaleName } from './render/cosmos.js';
+import { buildCosmos, COSMIC, cosmicPos, cosmicPosAt, setCosmicTime, cosmicTime, scaleName } from './render/cosmos.js';
 import { SYSTEMS, HOME, LY_KM as TLY, PC_KM } from './travel.js';
 import { trackSun, PROBES, ROVERS, probeById, probeRel, probePath, parseTraverse, setLiveState, solOf, buildProbeModel } from './probes.js';
-import { SMALL, smallById, smallPos, buildCometFx, buildBelt } from './smallbodies.js';
+import { SMALL, smallById, smallPos, buildCometFx, buildBelt, beltData } from './smallbodies.js';
+import { Swarm, swarmSupported, MAXA as SW_MAXA, GM_UNIT as SW_GM } from './swarm.js';
 hydrateIcons();
 
 const $ = (id) => document.getElementById(id);
@@ -77,7 +81,11 @@ const skyScene = new THREE.Scene();
 const skyCam = new THREE.PerspectiveCamera(50, 1, 0.1, 1000);
 const sky = buildSky(); sky.scale.setScalar(100); skyScene.add(sky);
 let stars = null;
-buildStars('textures/stars_hyg.bin').then((p) => { stars = p; p.material.uniforms.uPR.value = pixelRatio; skyScene.add(p); });
+buildStars('textures/stars_hyg.bin', 'textures/stars_vel.bin').then((p) => { stars = p; starVelToConstellations(); p.material.uniforms.uPR.value = pixelRatio; skyScene.add(p); });
+// constellation figures and names, and planets as points of light (render/sky.js); switched in Settings > Sky
+const constel = buildConstellations(); skyScene.add(constel.lines);
+for (const L of constel.labels) { L.el.style.display = 'none'; L.shown = false; $('skyLabels').appendChild(L.el); }
+const skyPts = buildSkyPoints(); skyPts.material.uniforms.uPR.value = pixelRatio; skyScene.add(skyPts);
 
 const hudScene = new THREE.Scene();
 const hudCam = new THREE.OrthographicCamera(-1, 1, 1, -1, -1, 1);
@@ -133,41 +141,107 @@ function resize() {
   skyCam.aspect = w / h; skyCam.updateProjectionMatrix();
   hudCam.left = -w / h; hudCam.right = w / h; hudCam.updateProjectionMatrix();
   if (stars) stars.material.uniforms.uPR.value = pixelRatio;
+  skyPts.material.uniforms.uPR.value = pixelRatio;
 }
 window.addEventListener('resize', resize); resize();
 
 // ================================================================ state
 const sim = new Simulation();
 const debris = new Debris(24000);
+let belts = {}, swarmsOn = false; // particle belts (set up near the end of this file)
+const swState = { host: null, day: null, last: null }; // the swarms' host body, their clock (days since J2000), last host state
 let simTime = Date.now();
 let paused = false, direction = 1;
 let warp = 3600; // s per s
-const WARP_MIN = 1, WARP_MAX = 365.25 * 86400 * 1e4; // up to 10 000 years per second
-// JavaScript dates end at ±8.64e15 ms (about the year 275 760): the clock stops just short of that
-const TIME_LIMIT = 8.6e15;
+const WARP_MIN = 1, WARP_MAX = 365.25 * 86400 * 1e9; // up to a billion years per second (the universe moves at these speeds)
+// JavaScript dates end at ±8.64e15 ms (about the year 275 760); past that the clock shows the year alone,
+// and time runs on to 100 billion years either way (the universe began 13.8 billion years ago)
+const TIME_LIMIT = 3.15576e10 * 1e11;
+const DATE_OK = (t) => Math.abs(t) < 8.6e15;
+function fmtYearFar(t) { // a year far from now, in words: "rok 1,25 mln", "1,3 mld lat p.n.e."
+  const y = 2000 + (t - Date.UTC(2000, 0, 1, 12)) / 3.15576e10, a = Math.abs(y);
+  const [v, u] = a >= 1e9 ? [a / 1e9, ' mld'] : a >= 1e6 ? [a / 1e6, ' mln'] : [a / 1e3, ' tys.'];
+  const num = v.toLocaleString('pl-PL', { maximumFractionDigits: v < 10 ? 3 : v < 100 ? 2 : 1 });
+  return y < 0 ? `${num}${u} lat p.n.e.` : `rok ${num}${u}`;
+}
 // user settings (persisted per viewer)
-const SET_DEFAULT = { trailLen: 600, orbitOpacity: 0.45, labelSize: 12, lineMode: 'body', lineColor: '#6cc7ff', fov: 50, accent: '#6cc7ff', mouseSens: 1, zoomSens: 1, invertZoom: false, uiScale: 1,
+const SET_DEFAULT = { constLines: false, constNames: true, constOpacity: 0.55, skyPlanets: true, trailLen: 600, orbitOpacity: 0.45, labelSize: 12, lineMode: 'body', lineColor: '#6cc7ff', fov: 50, mouseSens: 1, zoomSens: 1, invertZoom: false, uiScale: 1, panelDock: 'float',
   // the speed buttons under the time slider (seconds of simulation per second), editable in Settings
   warpPresets: [1, 60, 3600, 86400, 604800, 2629800, 31557600, 315576000, 3155760000, 31557600000] };
+// colours of every window (Settings > Kolory okien); applied as the CSS design tokens in :root
+const THEME_DEFAULT = { bg: '#0b0f18', bgA: 0.8, blur: 16, line: '#a0b4dc', lineA: 0.13, rad: 12, shadowA: 0.38, titleBg: '#0b0f18', titleA: 0.8,
+  text: '#e6ebf3', dim: '#8e99ad', head: '#8e99ad', hl: '#6cc7ff',
+  btn: '#ffffff', btnA: 0.045, btnLine: '#a0b4dc', btnLineA: 0.13, btnText: '#e6ebf3', btnHover: '#6cc7ff', btnOn: '#6cc7ff', btnOnText: '#ffffff', primary: '#6cc7ff', danger: '#ff7a6a',
+  field: '#000000', fieldA: 0.35, fieldLine: '#a0b4dc', fieldLineA: 0.13, fieldText: '#e6ebf3', focus: '#6cc7ff',
+  rangeFill: '#6cc7ff', rangeThumb: '#e8f4ff', switchOn: '#6cc7ff', tabOn: '#6cc7ff', tabText: '#8e99ad', sel: '#6cc7ff', play: '#6cc7ff',
+  lbl: '#e9eff9', lblFocus: '#6cc7ff', tipBg: '#101521', tipText: '#e6ebf3' };
+// one accent colour fills all the highlight slots of a preset
+const accentSet = (c) => ({ hl: c, btnHover: c, btnOn: c, primary: c, focus: c, rangeFill: c, switchOn: c, tabOn: c, sel: c, play: c, lblFocus: c });
+// Settings > Kolory okien: every colour on its own row, grouped [group, key, label, kind (c colour, a share 0-1, px), min, max, step]
+const THEME_ROWS = [
+  ['Okna i panele', 'bg', 'Tło okien', 'c'], ['Okna i panele', 'bgA', 'Krycie tła', 'a', 0.3, 1, 0.01], ['Okna i panele', 'blur', 'Rozmycie pod oknem', 'px', 0, 30, 1],
+  ['Okna i panele', 'line', 'Ramka', 'c'], ['Okna i panele', 'lineA', 'Widoczność ramki', 'a', 0, 0.6, 0.01], ['Okna i panele', 'rad', 'Zaokrąglenie rogów', 'px', 0, 20, 1],
+  ['Okna i panele', 'shadowA', 'Cień pod oknem', 'a', 0, 0.9, 0.01],
+  ['Górny pasek', 'titleBg', 'Tło górnego paska', 'c'], ['Górny pasek', 'titleA', 'Krycie górnego paska', 'a', 0, 1, 0.01],
+  ['Tekst', 'text', 'Tekst', 'c'], ['Tekst', 'dim', 'Tekst drugorzędny', 'c'], ['Tekst', 'head', 'Nagłówki sekcji', 'c'], ['Tekst', 'hl', 'Wartości i wyróżnienia', 'c'],
+  ['Przyciski', 'btn', 'Tło przycisków', 'c'], ['Przyciski', 'btnA', 'Krycie przycisków', 'a', 0, 0.4, 0.005], ['Przyciski', 'btnLine', 'Ramka przycisków', 'c'],
+  ['Przyciski', 'btnLineA', 'Widoczność ramki przycisków', 'a', 0, 0.8, 0.01], ['Przyciski', 'btnText', 'Tekst przycisków', 'c'], ['Przyciski', 'btnHover', 'Podświetlenie pod myszą', 'c'],
+  ['Przyciski', 'btnOn', 'Przycisk włączony', 'c'], ['Przyciski', 'btnOnText', 'Tekst przycisku włączonego', 'c'], ['Przyciski', 'primary', 'Przycisk główny', 'c'], ['Przyciski', 'danger', 'Usuwanie i ostrzeżenia', 'c'],
+  ['Pola tekstowe', 'field', 'Tło pól', 'c'], ['Pola tekstowe', 'fieldA', 'Krycie pól', 'a', 0, 1, 0.01], ['Pola tekstowe', 'fieldLine', 'Ramka pól', 'c'],
+  ['Pola tekstowe', 'fieldLineA', 'Widoczność ramki pól', 'a', 0, 0.8, 0.01], ['Pola tekstowe', 'fieldText', 'Tekst w polach', 'c'], ['Pola tekstowe', 'focus', 'Ramka pola w edycji', 'c'],
+  ['Suwaki i przełączniki', 'rangeFill', 'Ścieżka suwaka', 'c'], ['Suwaki i przełączniki', 'rangeThumb', 'Gałka suwaka', 'c'], ['Suwaki i przełączniki', 'switchOn', 'Przełącznik włączony', 'c'],
+  ['Zakładki i listy', 'tabOn', 'Otwarta zakładka', 'c'], ['Zakładki i listy', 'tabText', 'Tekst zakładek', 'c'], ['Zakładki i listy', 'sel', 'Zaznaczony wiersz listy', 'c'],
+  ['Pasek czasu', 'play', 'Przycisk odtwarzania', 'c'],
+  ['Etykiety w scenie', 'lbl', 'Nazwy obiektów', 'c'], ['Etykiety w scenie', 'lblFocus', 'Nazwa wybranego obiektu', 'c'],
+  ['Podpowiedzi', 'tipBg', 'Tło podpowiedzi', 'c'], ['Podpowiedzi', 'tipText', 'Tekst podpowiedzi', 'c'],
+];
+const THEMES = [
+  ['Domyślny', { ...THEME_DEFAULT }],
+  ['Grafit', { bg: '#16181c', bgA: 0.92, blur: 10, line: '#ffffff', lineA: 0.1, rad: 8, titleBg: '#16181c', titleA: 0.95, text: '#ececec', dim: '#9a9a9a', head: '#9a9a9a', btn: '#ffffff', btnA: 0.06, btnLine: '#ffffff', btnLineA: 0.1, btnText: '#ececec', field: '#000000', fieldA: 0.4, fieldLine: '#ffffff', fieldLineA: 0.1, fieldText: '#ececec', tabText: '#9a9a9a', tipBg: '#1c1e23', tipText: '#ececec', ...accentSet('#f0a03c') }],
+  ['Głęboki kosmos', { bg: '#050814', bgA: 0.7, blur: 22, line: '#7c8cff', lineA: 0.22, rad: 14, titleBg: '#050814', titleA: 0.7, text: '#e2e6ff', dim: '#8a90c0', head: '#a0a8ff', btn: '#8c96ff', btnA: 0.08, btnLine: '#7c8cff', btnLineA: 0.22, btnText: '#e2e6ff', field: '#000010', fieldA: 0.45, fieldLine: '#7c8cff', fieldLineA: 0.22, fieldText: '#e2e6ff', tabText: '#8a90c0', tipBg: '#0a0e24', tipText: '#e2e6ff', ...accentSet('#9d8cff') }],
+  ['Wysoki kontrast', { bg: '#000000', bgA: 1, blur: 0, line: '#ffffff', lineA: 0.45, rad: 6, titleBg: '#000000', titleA: 1, text: '#ffffff', dim: '#c8c8c8', head: '#ffffff', btn: '#ffffff', btnA: 0.1, btnLine: '#ffffff', btnLineA: 0.45, btnText: '#ffffff', field: '#000000', fieldA: 1, fieldLine: '#ffffff', fieldLineA: 0.45, fieldText: '#ffffff', tabText: '#c8c8c8', lbl: '#ffffff', tipBg: '#000000', tipText: '#ffffff', ...accentSet('#ffd400'), btnOnText: '#000000' }],
+];
+// a full theme from a few base colours: background, text, secondary text, frame, accent (+ any overrides)
+const themeFrom = (bg, text, dim, line, accent, o = {}) => ({ bg, bgA: 0.86, blur: 14, line, lineA: 0.16, rad: 10, titleBg: bg, titleA: 0.9, text, dim, head: dim,
+  btn: line, btnA: 0.07, btnLine: line, btnLineA: 0.16, btnText: text, field: '#000000', fieldA: 0.35, fieldLine: line, fieldLineA: 0.16, fieldText: text,
+  tabText: dim, lbl: text, tipBg: bg, tipText: text, rangeThumb: text, ...accentSet(accent), ...o });
+THEMES.push(
+  ['Lodowy', themeFrom('#0c1820', '#e4f4fb', '#8fb0bf', '#9fd8ee', '#5fe0ff', { rad: 12, blur: 20, bgA: 0.78 })],
+  ['Szmaragd', themeFrom('#08140f', '#e2f5ea', '#88ad98', '#7fdcab', '#3ddc84')],
+  ['Marsjański', themeFrom('#1a0e0a', '#f6e6dc', '#bf9a88', '#e8a080', '#ff7a45', { rad: 8 })],
+  ['Zachód słońca', themeFrom('#1a0f18', '#fbe7ee', '#c09aab', '#f0a0b8', '#ffb35c', { titleBg: '#200f1c' })],
+  ['Mgławica', themeFrom('#120a1e', '#f1e6ff', '#a995c4', '#c89cff', '#ff6ad5', { blur: 22, bgA: 0.76, rad: 14 })],
+  ['Ocean', themeFrom('#06121e', '#dfeefa', '#8aa6bf', '#6fb0e8', '#2f8cff', { rad: 12 })],
+  ['Terminal', themeFrom('#030703', '#b8f5b8', '#5f9a5f', '#4fd14f', '#4fff6a', { rad: 2, blur: 0, bgA: 0.95, titleA: 1, lbl: '#b8f5b8' })],
+  ['Monochrom', themeFrom('#111111', '#f2f2f2', '#9c9c9c', '#ffffff', '#ffffff', { btnOnText: '#000000', rad: 4, lineA: 0.14 })],
+  ['Złoty', themeFrom('#14110a', '#f7efdc', '#b3a483', '#e8cf8a', '#f2c14e', { btnOnText: '#14110a' })],
+  ['Jasny', themeFrom('#f3f5f9', '#1a2230', '#5b6678', '#3a4a66', '#2f7de1', { bgA: 0.9, field: '#ffffff', fieldA: 0.85, btn: '#1a2230', btnA: 0.06, lineA: 0.2, btnLineA: 0.2, fieldLineA: 0.25, rangeThumb: '#ffffff', tipBg: '#1a2230', tipText: '#f3f5f9', lbl: '#e9eff9', shadowA: 0.25 })],
+);
 const SET = Object.assign({}, SET_DEFAULT, loadPref('solar.settings', {}) || {});
+if (SET.accent && SET.accent !== '#6cc7ff' && !SET.theme?.hl) SET.theme = { ...(SET.theme || {}), ...accentSet(SET.accent) }; // the old single accent colour
+delete SET.accent;
+SET.theme = Object.assign({}, THEME_DEFAULT, SET.theme || {});
 function saveSettings() { savePref('solar.settings', SET); }
 const styleOf = (b) => b.style || (b.style = {});
 const orbitColorOf = (b) => SET.lineMode === 'single' ? SET.lineColor : (styleOf(b).orbitColor || b.color || '#888');
 const trailColorOf = (b) => SET.lineMode === 'single' ? SET.lineColor : (styleOf(b).trailColor || styleOf(b).orbitColor || b.color || '#888');
-const S = { tiles: true, belt: true, kuiper: true, smallOrbits: false, probePaths: true, relief: 2, orbits: true, trails: true, labels: true, grid: false, collisions: true, tidal: true, bloom: true, flare: true, atmo: true, shadows: true, predict: true, hz: false, hill: false, vectors: false, ruler: true };
+const S = { tiles: true, belt: true, kuiper: true, oort: true, smallOrbits: false, probePaths: true, relief: 2, orbits: true, trails: true, labels: true, grid: false, collisions: true, tidal: true, bloom: true, flare: true, atmo: true, shadows: true, predict: true, hz: false, hill: false, vectors: false, ruler: true };
 let focus = null;
 let addedCount = 0;
 let pendingEvents = [];
 const frames = {};
 for (const def of BODIES) if (def.pole) frames[def.id] = poleFrame(def.pole);
-const cam = { tilt: 0, yaw: 0, dist: 30000, distT: 30000, az: 0.6, azT: 0.6, el: 0.35, elT: 0.35 };
+const cam = { oq: new THREE.Quaternion(), tilt: 0, yaw: 0, dist: 30000, distT: 30000, az: 0.6, azT: 0.6, el: 0.35, elT: 0.35 };
 let transition = null;
 let origin = [0, 0, 0];
 let free = null; // free-flight camera state
 const MAX_CAM_DIST = 2e27; // km, ~200 billion ly: the whole observable universe fits in the view
 const keys = new Set();
+const FLY_KEYS = new Set();
+let keyListen = null; // the binding button waiting for a key in Settings > Klawisze
 let jumpGoal = null;
 const flashes = [];
+const pulses = [], sounds = []; // light flashes sent from the object editor
 const TRAIL_N = 900;
 
 function makeBody(def, pos, vel, extra = {}) {
@@ -205,9 +279,10 @@ function attachVisual(b) {
     if (e.button !== 0 || throwMode) return;
     e.stopPropagation(); e.preventDefault(); closeCtx();
     canvas.setPointerCapture(e.pointerId);
-    beginPointer(e, b);
+    const look = e.ctrlKey || e.metaKey || free?.ship; // Ctrl or the ship: a drag over a label only turns the camera
+    beginPointer(e, look ? null : b); if (look) drag.noPick = true;
   });
-  el.addEventListener('dblclick', (e) => { e.stopPropagation(); setFocus(b); });
+  el.addEventListener('dblclick', (e) => { e.stopPropagation(); if (e.ctrlKey || e.metaKey || free?.ship) return; setFocus(b); });
   el.addEventListener('contextmenu', (e) => { e.preventDefault(); e.stopPropagation(); openCtx(b, e.clientX, e.clientY); });
   $('labels').appendChild(el);
   b.label = el;
@@ -217,8 +292,9 @@ function rebuildAll() { for (const b of sim.bodies) rebuildVisual(b); }
 
 // ================================================================ setup / snapshots / undo
 function resetToDate(date, keepCam = false) {
+  clearPulses(); clearSounds();
   for (const b of sim.bodies) detachVisual(b);
-  debris.clear();
+  debris.clear(); resetSwarms();
   const { states } = initialStates(date);
   sim.setBodies([...states.map((s) => makeBody(s.def, s.pos, s.vel)), ...smallBodies(), ...probeBodies()]);
   simTime = date.getTime();
@@ -241,16 +317,17 @@ function serialize() {
     bodies: sim.bodies.map((b) => {
       const builtin = BODIES.includes(b.def);
       return { id: b.id, name: b.name, defId: builtin ? b.def.id : null, def: builtin ? null : b.def, GM: b.GM, radius: b.radius,
-        pos: [...b.pos], vel: [...b.vel], color: b.color, star: b.star, blackHole: b.blackHole, heat: b.heat, gen: b.gen, style: b.style ? { ...b.style } : undefined, track: b.track || undefined };
+        pos: [...b.pos], vel: [...b.vel], color: b.color, star: b.star, blackHole: b.blackHole, heat: b.heat, gen: b.gen, style: b.style ? { ...b.style } : undefined, track: b.track || undefined, ...editorState(b) };
     }),
   };
 }
 function restore(st, keepCam = true) {
+  if (st.simTime < simTime) { clearPulses(); clearSounds(); } // flashes sent later than the restored moment never happened
   for (const b of sim.bodies) detachVisual(b);
-  debris.clear();
+  debris.clear(); resetSwarms();
   const list = st.bodies.map((o) => {
     const def = o.defId ? BODIES.find((d) => d.id === o.defId) : o.def;
-    return makeBody(def, o.pos, o.vel, { id: o.id, name: o.name, GM: o.GM, radius: o.radius, color: o.color, star: o.star, blackHole: o.blackHole, heat: o.heat || 0, gen: o.gen || 0, style: o.style ? { ...o.style } : undefined, track: o.track || null });
+    return makeBody(def, o.pos, o.vel, { id: o.id, name: o.name, GM: o.GM, radius: o.radius, color: o.color, star: o.star, blackHole: o.blackHole, heat: o.heat || 0, gen: o.gen || 0, style: o.style ? { ...o.style } : undefined, track: o.track || null, ...editorState(o) });
   });
   sim.setBodies(list);
   list.forEach(attachVisual);
@@ -262,6 +339,13 @@ function restore(st, keepCam = true) {
   clearTrails();
 }
 
+// properties set in the object editor that are not part of the body definition
+const ED_KEYS = ['spin', 'lockRot', 'parentLock', 'comp', 'albedo', 'gh', 'tAdd', 'heatHold', 'atmK', 'atmF'];
+function editorState(b) {
+  const o = {};
+  for (const k of ED_KEYS) if (b[k] != null) o[k] = typeof b[k] === 'object' ? JSON.parse(JSON.stringify(b[k])) : b[k];
+  return o;
+}
 const undoStack = [], redoStack = [];
 function pushUndo(label) {
   undoStack.push({ label, st: serialize() });
@@ -316,6 +400,8 @@ function computePrimaries() {
       continue;
     }
     let best = root, bestS = Infinity;
+    const forced = b.parentLock && list.find((c) => c.id === b.parentLock && c !== b);
+    if (forced) { b.primary = forced; soi.set(b, len(sub(b.pos, forced.pos)) * Math.pow(b.GM / forced.GM, 0.4)); continue; } // chosen in the orbit editor
     for (const c of byMass) {
       if (c.GM <= b.GM) break;
       if (c === root || !soi.has(c)) continue;
@@ -938,7 +1024,7 @@ function setFocus(b, keepDist = false) {
       sep: len(sub(sim.pos(b.index), sim.pos(focus.index))) };
   } else cam.distT = keepDist ? cam.distT : focusDist(b);
   focus = b;
-  cam.tilt = cam.yaw = 0;
+  cam.tilt = cam.yaw = 0; cam.oq.identity();
   buildInfo(); highlightList();
 }
 const ease = (s) => s < 0.5 ? 4 * s * s * s : 1 - Math.pow(-2 * s + 2, 3) / 2;
@@ -966,7 +1052,7 @@ function updateCamera(dtReal) {
     let ground = 0;
     if (focus.vis && focus.vis.terrain) {
       _q.copy(focus.vis.mesh.quaternion).invert();
-      _a.set(Math.cos(cam.el) * Math.cos(cam.az), Math.sin(cam.el), Math.cos(cam.el) * Math.sin(cam.az)).applyQuaternion(_q);
+      _a.set(Math.cos(cam.el) * Math.cos(cam.az), Math.sin(cam.el), Math.cos(cam.el) * Math.sin(cam.az)).applyQuaternion(cam.oq).applyQuaternion(_q);
       ground = Math.max(0, terrainHeightAt(focus.vis, _a.x, _a.y, _a.z) * S.relief + 0.05);
     }
     const minD = R * 1.00003 + (focus.def?.type === 'probe' ? R * 0.25 : 0.01) + ground;
@@ -980,7 +1066,8 @@ function updateCamera(dtReal) {
   const ce = Math.cos(cam.el);
   camera.position.set(cam.dist * ce * Math.cos(cam.az), cam.dist * Math.sin(cam.el), cam.dist * ce * Math.sin(cam.az));
   camera.up.set(0, 1, 0);
-  if (surfQ) { camera.position.applyQuaternion(surfQ); camera.up.applyQuaternion(surfQ); }
+  if (surfQ) { camera.position.applyQuaternion(surfQ); camera.up.applyQuaternion(surfQ); cam.oq.identity(); }
+  else { camera.position.applyQuaternion(cam.oq); camera.up.applyQuaternion(cam.oq); } // Ctrl + drag overlook: any angle, over the poles too
   camera.lookAt(0, 0, 0);
   if (cam.tilt || cam.yaw) { camera.rotateY(cam.yaw); camera.rotateX(cam.tilt); }
   const alt = Math.max(cam.dist - R, 0.005);
@@ -998,7 +1085,9 @@ canvas.addEventListener('pointerdown', (e) => {
   canvas.setPointerCapture(e.pointerId);
   if (throwMode && e.button === 0) { startThrow(e); return; }
   document.activeElement?.blur?.();
-  beginPointer(e, e.button === 0 && !walk && !drive ? pickAt(e.clientX, e.clientY) : null); // on the ground a drag only turns the view, never grabs the rover or the planet
+  const look = (e.ctrlKey || e.metaKey) || free?.ship; // Ctrl = only turn the camera (never grab, select or copy a body); the ship never grabs bodies
+  beginPointer(e, e.button === 0 && !walk && !drive && !look ? pickAt(e.clientX, e.clientY) : null); // on the ground a drag only turns the view, never grabs the rover or the planet
+  if (look) drag.noPick = true;
 });
 function beginPointer(e, b) {
   drag = { x: e.clientX, y: e.clientY, moved: 0, look: e.button === 2 || e.shiftKey, button: e.button, shift: e.shiftKey,
@@ -1014,9 +1103,14 @@ canvas.addEventListener('pointermove', (e) => {
     if (objDrag) { moveObjDrag(e.clientX, e.clientY); return; }
     return;
   }
-  if (free) { if ((e.ctrlKey || e.metaKey) && !trip && !free.ship) freeOrbit(dx, dy); else freeLook(dx, dy); return; }
+  if (free) {
+    if ((e.ctrlKey || e.metaKey) && free.ship && !trip) shipOrbit(dx, dy);
+    else if ((e.ctrlKey || e.metaKey) && !trip && !free.ship) freeOrbit(dx, dy); else freeLook(dx, dy);
+    return;
+  }
   if (walk) { walkLook(dx, dy); return; }
   if (drive) { driveLook(dx, dy); return; }
+  if ((e.ctrlKey || e.metaKey) && !drag.look) { overlook(dx, dy); return; }
   if (drag.look) {
     cam.tilt = Math.max(-1.5, Math.min(1.5, cam.tilt + dy * 0.003 * SET.mouseSens));
     cam.yaw -= dx * 0.003 * SET.mouseSens;
@@ -1031,14 +1125,14 @@ canvas.addEventListener('pointerup', (e) => {
   if (throwState) { endThrow(e); return; }
   if (objDrag) { endObjDrag(); drag = null; return; }
   if (drag && drag.moved < 4 && throwMode && drag.button === 2) { setThrowMode(false); drag = null; return; }
-  if (drag && drag.moved < 4) {
+  if (drag && drag.moved < 4 && !drag.noPick) {
     const b = drag.obj || pickAt(e.clientX, e.clientY);
     if (drag.button === 2 && b) openCtx(b, e.clientX, e.clientY);
     else if (drag.button === 0) clickSelect(b, drag.shift);
   }
   drag = null;
 });
-canvas.addEventListener('dblclick', (e) => { const b = pickAt(e.clientX, e.clientY); if (b) setFocus(b); });
+canvas.addEventListener('dblclick', (e) => { if (e.ctrlKey || e.metaKey || free?.ship) return; const b = pickAt(e.clientX, e.clientY); if (b) setFocus(b); });
 const onWheel = (e) => {
   e.preventDefault();
   const zs = SET.zoomSens ?? 1;
@@ -1051,6 +1145,7 @@ const onWheel = (e) => {
     return;
   }
   if (free && (e.ctrlKey || e.metaKey) && !trip && !free.ship) { freeOrbitZoom(e.deltaY); return; }
+  if (free?.ship && (e.ctrlKey || e.metaKey) && !trip) { const sh = free.ship; sh.camK = Math.min(12, Math.max(0.45, sh.camK * Math.exp((SET.invertZoom ? -1 : 1) * Math.sign(e.deltaY) * 0.12 * zs))); return; }
   if (free) { const k = Math.exp(-Math.sign(e.deltaY) * (SET.invertZoom ? -1 : 1) * 0.25 * Math.sqrt(zs)); if (free.fixed) setFreeSpeed(free.fixed * k); else { free.mult = Math.min(1e9, Math.max(1e-3, free.mult * k)); showFreeHud(); } return; }
   const R = sim.rad[focus.index];
   const alt = Math.max(cam.distT - R, 0.005);
@@ -1083,48 +1178,67 @@ function pickAt(x, y) {
 
 // ================================================================ input: keyboard
 const PLANET_KEYS = ['sun', 'mercury', 'venus', 'earth', 'mars', 'jupiter', 'saturn', 'uranus', 'neptune', 'pluto'];
+// Every shortcut goes through the bindings table (keys.js, Settings > Klawisze); Esc stays fixed.
+const BINDS = {}; // action id -> [combo, combo]
+let comboMap = { global: new Map(), move: new Map(), ship: new Map(), free: new Map() };
+function loadBinds() {
+  const own = SET.binds || {};
+  for (const a of ACTIONS) BINDS[a.id] = (own[a.id] || a.def).slice(0, 2);
+  comboMap = { global: new Map(), move: new Map(), ship: new Map(), free: new Map() };
+  for (const a of ACTIONS) for (const c of BINDS[a.id]) if (c) comboMap[a.ctx || 'global'].set(c, a.id);
+  FLY_KEYS.clear();
+  for (const a of ACTIONS) if (a.ctx === 'move' || a.ctx === 'ship') for (const c of BINDS[a.id]) if (c && !c.includes('+')) FLY_KEYS.add(c);
+}
+const held = (id) => BINDS[id].some((c) => c && keys.has(c));
+const SHIP_IDS = ['shUp', 'shDown', 'shYawL', 'shYawR', 'shRollL', 'shRollR'];
+// in the ship a key that also steers does not give thrust (arrow keys steer, W/S thrust)
+const heldBut = (id, ship) => BINDS[id].some((c) => c && keys.has(c) && !(ship && SHIP_IDS.some((s) => BINDS[s].includes(c))));
+const keyOf = (id) => keyName(BINDS[id]?.[0] || '');
+const tabClick = (t) => document.querySelector(`.tabs [data-tab=${t}]`)?.click();
+const actClick = (a) => document.querySelector(`[data-act=${a}]`)?.click();
+const KEY_DO = {
+  pause: () => togglePause(), faster: () => setWarp(warp * 2.5), slower: () => setWarp(warp / 2.5), reverse: () => toggleReverse(),
+  jumpF: () => jump(86400), jumpB: () => jump(-86400), jumpFY: () => jump(31557600), jumpBY: () => jump(-31557600), now: () => nowReset(),
+  focus: () => { if (free) toggleFree(); setFocus(focus); }, follow: () => $('followBtn').click(),
+  freeFly: () => { if (walk) exitWalk(); if (drive) exitDrive(true); toggleFree(); }, ship: () => toggleShip(), shAssist: () => toggleShipAssist(), walk: () => actClick('walk'),
+  drive: () => { if (drive) exitDrive(false); else $('driveBtn').click(); }, lockCam: () => actClick('lock'), issCam: () => startIssCam(),
+  orbits: () => toggleOpt('orbits', 'optOrbits', 'Orbity'), trails: () => toggleOpt('trails', 'optTrails', 'Ślady'), labels: () => toggleOpt('labels', 'optLabels', 'Etykiety'),
+  grid: () => toggleOpt('grid', 'optGrid', 'Siatka grawitacji'), predict: () => toggleOpt('predict', 'optPredict', 'Przewidywanie toru'),
+  hz: () => toggleOpt('hz', 'optHZ', 'Strefy życia'), hill: () => toggleOpt('hill', 'optHill', 'Sfera Hilla i granica Roche\'a'), vectors: () => toggleOpt('vectors', 'optVectors', 'Wektory prędkości i grawitacji'),
+  constLines: () => { SET.constLines = !SET.constLines; commit(); syncSkySettings(); toast(`Gwiazdozbiory: ${SET.constLines ? 'włączone' : 'wyłączone'}`); },
+  constNames: () => { SET.constNames = SET.constNames === false; commit(); syncSkySettings(); toast(`Nazwy gwiazdozbiorów: ${SET.constNames ? 'włączone' : 'wyłączone'}`); },
+  skyPlanets: () => { SET.skyPlanets = SET.skyPlanets === false; commit(); syncSkySettings(); toast(`Planety na niebie: ${SET.skyPlanets ? 'włączone' : 'wyłączone'}`); },
+  hideUi: () => document.body.classList.toggle('hide-ui'), rightPanel: () => setRightHidden(!rightSide.hidden), leftPanel: () => setLeftHidden(!leftSide.hidden), full: () => actClick('full'),
+  throw: () => setThrowMode(!throwMode), lightPulse: () => lightPulse(focus), soundWave: () => soundWave(focus), burst: () => $('burstBtn').click(),
+  delete: () => { if (selection.size) deleteBodies([...selection]); else deleteFocus(); }, dup: () => duplicateFocus(), selAll: () => selectPlaced(),
+  tabObj: () => tabClick('obj'), tabAdd: () => tabClick('add'), tabCat: () => tabClick('cat'), tabScen: () => tabClick('scen'), tabTrip: () => tabClick('trip'), tabView: () => tabClick('view'),
+  settings: () => { if ($('settingsOverlay').classList.contains('show')) $('settingsOverlay').classList.remove('show'); else openSettings(); },
+  layout: () => toggleLayoutEdit(), undo: () => undo(), redo: () => redo(), save: () => saveFile(), open: () => $('fileInput').click(),
+  real: () => realReset(), shot: () => { wantShot = true; }, help: () => { buildHelpKeys(); $('helpOverlay').classList.toggle('show'); },
+};
+for (let i = 0; i < 10; i++) {
+  KEY_DO['goto' + i] = () => { const b = sim.bodies.find((x) => x.id === PLANET_KEYS[i]); if (b) setFocus(b); };
+  KEY_DO['speed' + i] = () => setFreeSpeed(i ? FLY_PRESETS[i - 1][1] : null);
+}
+loadBinds();
+const ANY_TIME = new Set(['save', 'open', 'help', 'shot', 'settings', 'full']); // work even while typing in a field
 window.addEventListener('keydown', (e) => {
+  if (keyListen) return;
   const t = e.target;
   const typing = (t.tagName === 'INPUT' && !['range', 'checkbox'].includes(t.type)) || t.tagName === 'SELECT' || t.tagName === 'TEXTAREA';
-  const ctrl = e.ctrlKey || e.metaKey;
-  if (ctrl && e.code === 'KeyZ' && !typing) { e.preventDefault(); e.shiftKey ? redo() : undo(); return; }
-  if (ctrl && e.code === 'KeyY' && !typing) { e.preventDefault(); redo(); return; }
-  if (ctrl && e.code === 'KeyS') { e.preventDefault(); saveFile(); return; }
-  if (ctrl && e.code === 'KeyO') { e.preventDefault(); $('fileInput').click(); return; }
-  if (ctrl && e.code === 'KeyD' && !typing) { e.preventDefault(); duplicateFocus(); return; }
-  if (ctrl && e.code === 'KeyA' && !typing) { e.preventDefault(); selectPlaced(); return; }
-  if (e.key === 'F1') { e.preventDefault(); $('helpOverlay').classList.toggle('show'); return; }
-  if (e.key === 'F2') { e.preventDefault(); wantShot = true; return; }
-  if (typing || ctrl || e.altKey) return;
-  const k = e.key.toLowerCase();
-  if ((free || walk || drive) && FLY_KEYS.has(e.code)) { keys.add(e.code); e.preventDefault(); return; }
-  if (free && /^(Digit|Numpad)[0-9]$/.test(e.code)) { const d = +e.code.slice(-1); setFreeSpeed(d ? FLY_PRESETS[d - 1][1] : null); e.preventDefault(); return; }
-  if (k === 'v') { if (walk) exitWalk(); if (drive) exitDrive(true); if (drive) exitDrive(true); toggleFree(); return; }
-  if (k === 'c') { toggleShip(); return; }
-  if (e.code === 'Space') { togglePause(); e.preventDefault(); }
-  else if (e.key === '+' || e.key === '=') setWarp(warp * 2.5);
-  else if (e.key === '-' || e.key === '_') setWarp(warp / 2.5);
-  else if (e.key === '.' || e.key === '>') jump(e.shiftKey ? 31557600 : 86400);
-  else if (e.key === ',' || e.key === '<') jump(-(e.shiftKey ? 31557600 : 86400));
-  else if (k === 'r') toggleReverse();
-  else if (k === 'n') nowReset();
-  else if (e.key === 'Escape' && walk) { exitWalk(); }
-  else if (e.key === 'Escape' && drive) { exitDrive(false); }
-  else if (e.key === 'Escape' && layout.editing) toggleLayoutEdit();
-  else if (e.key === 'Escape') { if (objDrag) cancelObjDrag(); else if (selection.size || inspOpen) clearSelection(); setThrowMode(false); closeCtx(); $('helpOverlay').classList.remove('show'); $('settingsOverlay').classList.remove('show'); $('calPop').classList.remove('show'); }
-  else if (e.key === 'Delete') { if (selection.size) deleteBodies([...selection]); else deleteFocus(); }
-  else if (k === 'f') { if (free) toggleFree(); setFocus(focus); }
-  else if (k === 'b') setThrowMode(!throwMode);
-  else if (k === 'h') document.body.classList.toggle('hide-ui');
-  else if (k === 'o') toggleOpt('orbits', 'optOrbits', 'Orbity');
-  else if (k === 't') toggleOpt('trails', 'optTrails', 'Ślady');
-  else if (k === 'l') toggleOpt('labels', 'optLabels', 'Etykiety');
-  else if (k === 'g') toggleOpt('grid', 'optGrid', 'Siatka grawitacji');
-  else if (k === 'p') toggleOpt('predict', 'optPredict', 'Przewidywanie toru');
-  else if (k === 'j') toggleOpt('hz', 'optHZ', 'Strefy życia');
-  else if (k === 'u') toggleOpt('hill', 'optHill', 'Sfera Hilla i granica Roche\'a');
-  else if (k === 'k') toggleOpt('vectors', 'optVectors', 'Wektory prędkości i grawitacji');
-  else if (/^[0-9]$/.test(e.key)) { const b = sim.bodies.find((x) => x.id === PLANET_KEYS[+e.key]); if (b) setFocus(b); }
+  if (e.key === 'Escape') {
+    if (walk) exitWalk(); else if (drive) exitDrive(false); else if (layout.editing) toggleLayoutEdit();
+    else { if (objDrag) cancelObjDrag(); else if (selection.size || inspOpen) clearSelection(); setThrowMode(false); closeCtx(); $('helpOverlay').classList.remove('show'); $('settingsOverlay').classList.remove('show'); $('calPop').classList.remove('show'); }
+    return;
+  }
+  const combo = comboOf(e);
+  // in the ship the flight keys keep working while Ctrl is held for looking around (Ctrl+D must not copy a body, Ctrl+A select all...)
+  if (!typing && (free || walk || drive) && FLY_KEYS.has(e.code) && (free?.ship || (!e.ctrlKey && !e.metaKey)) && !e.altKey) { keys.add(e.code); e.preventDefault(); return; }
+  if (e.repeat && !['faster', 'slower', 'jumpF', 'jumpB', 'jumpFY', 'jumpBY'].includes(comboMap.global.get(combo))) { if (comboMap.global.has(combo)) e.preventDefault(); return; }
+  const id = (free && comboMap.free.get(combo)) || comboMap.global.get(combo);
+  if (!id || (typing && !ANY_TIME.has(id))) return;
+  e.preventDefault();
+  KEY_DO[id]?.();
 });
 function toggleOpt(key, id, name) { S[key] = !S[key]; $(id).checked = S[key]; applyOpts(); toast(`${name}: ${S[key] ? 'włączone' : 'wyłączone'}`); }
 
@@ -1203,7 +1317,7 @@ function spawnPreset(preset, relPos, relVel, ref = focus, name) {
   const def = src
     ? { ...src, id: 'obj' + Date.now() + '_' + addedCount, name: nm, type: 'custom', parent: undefined, locked: false, GM: preset.GM, radius: preset.radius }
     : { id: 'obj' + Date.now() + '_' + addedCount, name: nm, type: preset.star ? 'star' : 'custom',
-      GM: preset.GM, radius: preset.radius, color: preset.color, star: preset.star, blackHole: preset.blackHole, agn: preset.agn, texture: preset.texture, teff: preset.teff, fx: preset.fx,
+      GM: preset.GM, radius: preset.radius, color: preset.color, star: preset.star, blackHole: preset.blackHole, agn: preset.agn, texture: preset.texture, teff: preset.teff, fx: preset.fx, brownDwarf: preset.brownDwarf, whiteDwarf: preset.whiteDwarf, spect: preset.spect,
       model: preset.model, probe: preset.probe, ...(preset.cat === 'probe' ? { type: 'probe' } : {}), ...(preset.cat === 'small' ? { type: SB_TYPE[preset.sbKind] || 'asteroid', sbKind: preset.sbKind } : {}),
       bump: !!preset.texture, procedural: preset.star ? null : (preset.procedural || { base: preset.color, light: '#d8d2c8', dark: '#3e3a36', craters: 0.7 }) };
   const b = ref ? makeBody(def, add(sim.pos(ref.index), relPos), add(sim.vel(ref.index), relVel)) : makeBody(def, relPos, relVel);
@@ -1303,7 +1417,7 @@ function fmtDayShort(d) {
 function timeRoom(sign) { return Math.max(0, (sign < 0 ? simTime + TIME_LIMIT : TIME_LIMIT - simTime) / 1000); }
 function calendarEnd() {
   if (!paused) togglePause();
-  toast(`Koniec kalendarza: ${fmtDay(new Date(simTime))}. Odwróć bieg czasu (R) albo wybierz datę.`);
+  toast(`Koniec kalendarza: ${DATE_OK(simTime) ? fmtDay(new Date(simTime)) : fmtYearFar(simTime)}. Odwróć bieg czasu (R) albo wybierz datę.`);
 }
 // the measured speed under the slider: what really passes per second, and the mode the physics is in
 function showRate() {
@@ -1431,7 +1545,7 @@ function fillEditor() {
   if (document.activeElement !== $('massInput')) $('massInput').value = (sim.gm[i] / G).toExponential(4);
   if (document.activeElement !== $('radiusInput')) $('radiusInput').value = +sim.rad[i].toPrecision(6);
   const p = focus.primary && sim.bodies.includes(focus.primary) ? focus.primary : null;
-  $('velRef').textContent = p ? `względem: ${p.name}` : '(barycentrum)';
+  $('velRef').textContent = p ? `wzgl. ${p.name}` : 'wzgl. środka masy';
   const v = p ? len(sub(sim.vel(i), sim.vel(p.index))) : len(sim.vel(i));
   if (document.activeElement !== $('velInput')) $('velInput').value = +v.toPrecision(6);
   $('toStarBtn').disabled = focus.star; $('toBHBtn').disabled = focus.blackHole;
@@ -1462,12 +1576,7 @@ function updateInfo() {
   } else rows.push(['Horyzont zdarzeń', fmtDist(schwarzschild(sim.gm[i]))]);
   rows.push(['Prędkość ucieczki', fmtSpeed(Math.min(Math.sqrt(2 * sim.gm[i] / R), 299792.458))]);
   if (!focus.star && !focus.blackHole) {
-    const F = stellarFluxAt(i);
-    const A = focus.def.albedo ?? 0.3;
-    let T = Math.pow(F * (1 - A) / (4 * 5.670374e-8), 0.25);
-    if (focus.def.id === 'venus') T = 737;
-    if (focus.def.id === 'earth') T += 33; // greenhouse
-    if (focus.heat > 0.05) T += focus.heat * 1500;
+    const T = tempOf(focus).T; // equilibrium + greenhouse + heat (see the structure page of the editor)
     rows.push(['Temperatura', T > 3 ? `${Math.round(T)} K (${Math.round(T - 273.15)} °C)` : '≈ 3 K']);
     const hz = R > 500 ? hzRow(i) : null; if (hz) rows.push(hz);
   }
@@ -1517,13 +1626,11 @@ document.querySelectorAll('.tabs button').forEach((b) => { b.onclick = () => sel
 // editor handlers
 const num = (s) => parseFloat(String(s).replace(',', '.').replace(/\s/g, ''));
 $('nameInput').onchange = (e) => { const v = e.target.value.trim(); if (v) { pushUndo('zmiana nazwy'); focus.name = v; focus.label.querySelector('span').textContent = v; buildList(); } };
-$('massInput').onchange = (e) => { const kg = num(e.target.value); if (kg > 0) editBody('zmiana masy', (b) => { b.GM = kg * G; if (b.blackHole) b.radius = schwarzschild(b.GM); }); };
-$('radiusInput').onchange = (e) => { const r = num(e.target.value); if (r > 0) editBody('zmiana promienia', (b) => { b.radius = r; }); };
-document.querySelectorAll('[data-mass]').forEach((btn) => { btn.onclick = () => editBody('zmiana masy', (b) => {
-  const f = +btn.dataset.mass; b.GM *= f;
-  if (b.blackHole) b.radius = schwarzschild(b.GM); else if (!b.star) b.radius *= Math.cbrt(f);
-}); });
-document.querySelectorAll('[data-rad]').forEach((btn) => { btn.onclick = () => editBody('zmiana promienia', (b) => { b.radius *= +btn.dataset.rad; }); });
+// mass, radius and density follow the lock chosen with the padlock buttons (see applyMRD)
+$('massInput').onchange = (e) => { const v = num(e.target.value); if (v > 0) editBody('zmiana masy', (b) => applyMRD(b, 'mass', v * M_UNIT[ED.mU] * G)); else fillEditor(); };
+$('radiusInput').onchange = (e) => { const v = num(e.target.value); if (v > 0) editBody('zmiana promienia', (b) => applyMRD(b, 'rad', v * R_UNIT[ED.rU])); else fillEditor(); };
+document.querySelectorAll('[data-mass]').forEach((btn) => { btn.onclick = () => editBody('zmiana masy', (b) => applyMRD(b, 'mass', b.GM * +btn.dataset.mass)); });
+document.querySelectorAll('[data-rad]').forEach((btn) => { btn.onclick = () => editBody('zmiana promienia', (b) => applyMRD(b, 'rad', b.radius * +btn.dataset.rad)); });
 function relVelEdit(fn) {
   editBody('zmiana prędkości', (b) => {
     const p = b.primary && sim.bodies.includes(b.primary) ? b.primary : null;
@@ -1533,7 +1640,9 @@ function relVelEdit(fn) {
 }
 $('velInput').onchange = (e) => { const s = num(e.target.value); if (s >= 0) relVelEdit((rv) => scale(len(rv) ? norm(rv) : [1, 0, 0], s)); };
 // live sliders: drag to scale mass / radius / speed in real time (one undo step per drag)
-function liveSlider(id, label, apply, targets = () => (focus ? [focus] : [])) {
+// The slider shows the value itself on a log scale (absOf gives that value of a body); dragging it rescales the
+// selected bodies by (new value / value at the start of the drag).
+function liveSlider(id, label, apply, targets = () => (focus ? [focus] : []), absOf = null) {
   const el = typeof id === 'string' ? $(id) : id, out = typeof id === 'string' ? $(id + 'Val') : el.parentElement.querySelector('b');
   let base = null;
   const fmtX = (f) => (f >= 1 ? '×' + (f < 10 ? f.toFixed(2) : f.toFixed(1)) : '÷' + (1 / f < 10 ? (1 / f).toFixed(2) : (1 / f).toFixed(1))).replace('.', ',');
@@ -1553,34 +1662,35 @@ function liveSlider(id, label, apply, targets = () => (focus ? [focus] : [])) {
   el.addEventListener('input', () => {
     begin();
     if (!base) return;
-    const f = Math.pow(10, +el.value);
+    const v0 = absOf ? absOf(base[0]) : 1;
+    const f = absOf ? (v0 > 0 ? Math.pow(10, +el.value) / v0 : 1) : Math.pow(10, +el.value);
     for (const B of base) if (sim.bodies.includes(B.b)) { B.p = B.pb && sim.bodies.includes(B.pb) ? B.pb.index : -1; apply(B.b.index, f, B); }
-    out.textContent = fmtX(f);
+    if (out) out.textContent = absOf ? '' : fmtX(f);
     fillEditor(); refreshInspector(true);
   });
   el.addEventListener('change', () => {
     if (!base) return;
-    base = null; el.value = 0; out.textContent = '';
+    base = null; if (!absOf) el.value = 0; if (out) out.textContent = '';
     sim.snapshot(); afterStructureChange(); refreshInspector(true);
   });
 }
-const LIVE_MASS = (i, f, B) => {
-  sim.gm[i] = B.gm * f;
-  if (B.b.blackHole) { sim.rad[i] = schwarzschild(sim.gm[i]); sim.crad[i] = sim.rad[i] * 2; }
-  B.b.GM = sim.gm[i]; B.b.radius = sim.rad[i];
+const LIVE_MRD = (what) => (i, f, B) => {
+  if (what !== 'mass' && B.b.blackHole) return;
+  const o = mrdFor(B.gm, B.rad, B.b.blackHole, what, what === 'mass' ? B.gm * f : what === 'rad' ? B.rad * f : rhoOf(B.gm, B.rad) * f);
+  setGMR(B.b, o.gm, o.rad);
 };
-const LIVE_RAD = (i, f, B) => {
-  if (B.b.blackHole) return;
-  sim.rad[i] = B.rad * f; sim.crad[i] = B.crad * f; B.b.radius = sim.rad[i];
-};
+const LIVE_MASS = LIVE_MRD('mass'), LIVE_RAD = LIVE_MRD('rad'), LIVE_RHO = LIVE_MRD('rho');
 const LIVE_VEL = (i, f, B) => {
   const pv = B.p >= 0 ? sim.vel(B.p) : [0, 0, 0];
-  const v = add(pv, scale(B.rv, f));
+  const rv = len(B.rv) > 0.01 ? B.rv : scale(len(B.rv) > 0 ? norm(B.rv) : [1, 0, 0], 0.01); // from rest: start along x
+  const v = add(pv, scale(rv, f));
   sim.vx[i] = v[0]; sim.vy[i] = v[1]; sim.vz[i] = v[2];
 };
-liveSlider('massLive', 'zmiana masy', LIVE_MASS);
-liveSlider('radiusLive', 'zmiana promienia', LIVE_RAD);
-liveSlider('velLive', 'zmiana prędkości', LIVE_VEL);
+const ABS_MASS = (B) => B.gm / G, ABS_RAD = (B) => B.rad, ABS_RHO = (B) => rhoOf(B.gm, B.rad), ABS_VEL = (B) => Math.max(len(B.rv), 0.01);
+liveSlider('massLive', 'zmiana masy', LIVE_MASS, undefined, ABS_MASS);
+liveSlider('radiusLive', 'zmiana promienia', LIVE_RAD, undefined, ABS_RAD);
+liveSlider('rhoLive', 'zmiana gęstości', LIVE_RHO, undefined, ABS_RHO);
+liveSlider('velLive', 'zmiana prędkości', LIVE_VEL, undefined, ABS_VEL);
 document.querySelectorAll('[data-vel]').forEach((btn) => { btn.onclick = () => {
   const a = btn.dataset.vel;
   relVelEdit((rv, p, b) => {
@@ -1616,6 +1726,952 @@ for (const p of PRESETS) {
 $('throwBtn').onclick = () => setThrowMode(!throwMode);
 $('placeCancel').onclick = () => setThrowMode(false);
 $('dupBtn').onclick = () => duplicateFocus();
+
+// ================================================================ property editor (Obiekt tab)
+// Five sub-pages: general (mass/radius/density with locks, speed, actions), orbit (parent, reference plane, all six
+// elements as live sliders), rotation (day length, axial tilt, synchronous rotation), structure (composition,
+// temperature, albedo, greenhouse, atmosphere, rings) and appearance. Every edit is one undo step.
+function aliveB(b) { return !!b && sim.bodies.includes(b); } // (the shared `alive` is declared further down)
+const ED = Object.assign({ lock: 'rho', mU: 'kg', rU: 'km', aU: null, PU: null, dayU: 'h', sub: 'gen', carry: true }, loadPref('solar.editor', {}) || {});
+const saveED = () => savePref('solar.editor', { lock: ED.lock, mU: ED.mU, rU: ED.rU, aU: ED.aU, PU: ED.PU, dayU: ED.dayU, carry: ED.carry });
+const M_UNIT = { kg: 1, me: 5.9722e24, mj: 1.89813e27, ms: 1.98847e30 }, R_UNIT = { km: 1, re: 6371, rj: 69911, rs: 695700 };
+const rhoOf = (gm, r) => gm / G * 1000 / (4 / 3 * Math.PI * (r * 1e5) ** 3); // g/cm³
+const radOf = (gm, rho) => Math.cbrt(gm / G * 1000 / (4 / 3 * Math.PI * rho)) / 1e5; // km
+const gmOf = (r, rho) => rho * 4 / 3 * Math.PI * (r * 1e5) ** 3 / 1000 * G;
+const fmtIn = (x, d = 6) => { if (!isFinite(x)) return '∞'; const a = Math.abs(x); return (a !== 0 && (a >= 1e7 || a < 1e-3) ? x.toExponential(4) : String(+x.toPrecision(d))).replace('.', ','); };
+const nonProbe = (b) => b && b.def?.type !== 'probe';
+
+// new mass, radius or density under the lock: the locked quantity keeps its value, the edited one takes the new
+// value and the third one follows (density locked: more mass makes a bigger body; radius locked: a denser one)
+function mrdFor(gm, rad, bh, what, val) {
+  if (bh) return what === 'mass' ? { gm: val, rad: schwarzschild(val) } : { gm, rad };
+  const rho = rhoOf(gm, rad);
+  const follow = ['mass', 'rad', 'rho'].find((k) => k !== what && k !== ED.lock);
+  if (what === 'mass') return follow === 'rad' ? { gm: val, rad: radOf(val, rho) } : { gm: val, rad };
+  if (what === 'rad') return follow === 'mass' ? { gm: gmOf(val, rho), rad: val } : { gm, rad: val };
+  return follow === 'mass' ? { gm: gmOf(rad, val), rad } : { gm, rad: radOf(gm, val) };
+}
+function applyMRD(b, what, val) { const o = mrdFor(b.GM, b.radius, b.blackHole, what, val); b.GM = o.gm; b.radius = o.rad; }
+// write mass and radius straight into the running simulation (live sliders)
+function setGMR(b, gm, rad) {
+  const i = b.index;
+  sim.gm[i] = gm; sim.rad[i] = rad;
+  sim.crad[i] = b.blackHole ? rad * 2 : b.tde ? 0 : rad;
+  sim.soft[i] = b.blackHole || b.track ? 0 : rad * (b.star ? 0.5 : 0.8);
+  b.GM = gm; b.radius = rad;
+}
+
+// ---- sub-pages
+function showSub(name) {
+  ED.sub = name;
+  document.querySelectorAll('#objSeg button').forEach((x) => x.classList.toggle('active', x.dataset.sub === name));
+  document.querySelectorAll('[data-pane=obj] .sub').forEach((x) => x.classList.toggle('active', x.dataset.sub === name));
+  refreshEditor(true);
+}
+document.querySelectorAll('#objSeg button').forEach((x) => { x.onclick = () => showSub(x.dataset.sub); });
+function subsFor(b) {
+  const probe = b.def?.type === 'probe', solid = !b.star && !b.blackHole && !probe;
+  return { gen: true, orb: true, rot: !b.blackHole && !probe, phys: solid, look: true };
+}
+
+// ---- general: mass / radius / density with locks
+function syncLocks() {
+  document.querySelectorAll('[data-lock]').forEach((btn) => {
+    const on = btn.dataset.lock === ED.lock;
+    btn.innerHTML = icon(on ? 'lock' : 'unlock'); btn.classList.toggle('on', on);
+    btn.title = on ? 'Zablokowane: ta wartość się nie zmienia. Kliknij inną kłódkę, aby zablokować tamtą wartość.' : 'Zablokuj tę wartość';
+    btn.closest('.field').classList.toggle('locked', on);
+  });
+  const follow = ['mass', 'rad', 'rho'].filter((k) => k !== ED.lock);
+  const nm = { mass: 'masa', rad: 'promień', rho: 'gęstość' };
+  document.querySelector('[data-pane=obj] .h4note').textContent = `stała: ${nm[ED.lock]}`; void follow;
+}
+document.querySelectorAll('[data-lock]').forEach((btn) => { btn.onclick = () => { ED.lock = btn.dataset.lock; saveED(); syncLocks(); }; });
+$('massUnit').value = ED.mU; $('radUnit').value = ED.rU;
+$('massUnit').onchange = (e) => { ED.mU = e.target.value; saveED(); fillEditor(); };
+$('radUnit').onchange = (e) => { ED.rU = e.target.value; saveED(); fillEditor(); };
+$('rhoInput').onchange = (e) => { const v = num(e.target.value); if (v > 0) editBody('zmiana gęstości', (b) => applyMRD(b, 'rho', v)); };
+document.querySelectorAll('[data-rho]').forEach((btn) => { btn.onclick = () => editBody('zmiana gęstości', (b) => applyMRD(b, 'rho', +btn.dataset.rho)); });
+
+// ---- orbit
+function orbParent(b) { return aliveB(b.primary) ? b.primary : null; }
+function orbFrame(b, p) {
+  const want = ED.ref ?? (p && !p.star && !p.blackHole && poleOf(p) ? 'eq' : 'ecl');
+  const P = want === 'eq' && p ? poleOf(p) : null;
+  return { kind: P ? 'eq' : 'ecl', f: P ? frameFromPole(P) : ECLIPTIC };
+}
+function relState(b, p) { return { r: sub(sim.pos(b.index), sim.pos(p.index)), v: sub(sim.vel(b.index), sim.vel(p.index)) }; }
+function curElements(b) {
+  const p = orbParent(b); if (!p) return null;
+  const { r, v } = relState(b, p), F = orbFrame(b, p);
+  const el = stateToElements(r, v, sim.gm[b.index] + sim.gm[p.index], F.f);
+  return el && { el, p, F, mu: sim.gm[b.index] + sim.gm[p.index] };
+}
+// the satellites of a body that should travel with it when its orbit is edited
+function moonsOf(b) { return ED.carry ? sim.bodies.filter((x) => x !== b && x.primary === b && !x.track) : []; }
+// place b on the orbit `el` around p; its moons keep their state relative to it
+function putOnOrbit(b, p, el, mu, f) {
+  const st = elementsToState(el, mu, f);
+  const i = b.index, j = p.index;
+  const ms = moonsOf(b).map((m) => ({ m, r: sub(sim.pos(m.index), sim.pos(i)), v: sub(sim.vel(m.index), sim.vel(i)) }));
+  const P = add(sim.pos(j), st.pos), V = add(sim.vel(j), st.vel);
+  if (!P.every(isFinite) || !V.every(isFinite)) return;
+  sim.px[i] = P[0]; sim.py[i] = P[1]; sim.pz[i] = P[2]; sim.vx[i] = V[0]; sim.vy[i] = V[1]; sim.vz[i] = V[2];
+  for (const o of ms) { const k = o.m.index, q = add(P, o.r), w = add(V, o.v); sim.px[k] = q[0]; sim.py[k] = q[1]; sim.pz[k] = q[2]; sim.vx[k] = w[0]; sim.vy[k] = w[1]; sim.vz[k] = w[2]; }
+}
+// one element changed from a starting set: keeps the rest, moves the mean anomaly on with the clock while dragging
+function withElement(base, key, val, dtSec) {
+  const el = { ...base.el };
+  if (key === 'e') {
+    val = Math.max(0, val);
+    if (!(base.el.e < 1 && val < 1)) el.a = base.el.rp / (1 - val); // across the parabola keep the periapsis distance
+    if (Math.abs(1 - val) < 1e-4) val = val < 1 ? 1 - 1e-4 : 1 + 1e-4;
+    el.e = val;
+  } else if (key === 'a') el.a = base.el.e < 1 ? Math.max(val, 1e-6) : -Math.abs(val);
+  else if (key === 'P') { if (base.el.e >= 1 || !(val > 0)) return null; el.a = Math.cbrt(base.mu * (val / (2 * Math.PI)) ** 2); }
+  else if (key === 'i') el.i = Math.max(0, Math.min(180, val));
+  else el[key] = val;
+  if (key !== 'M' && el.e < 1 && dtSec) el.M = (el.M + 360 * dtSec / (2 * Math.PI * Math.sqrt(el.a ** 3 / base.mu))) % 360;
+  return el;
+}
+const EL_KEYS = ['a', 'P', 'e', 'i', 'node', 'peri', 'M'];
+function aUnitAuto(a) { return Math.abs(a) > 0.05 * AU ? 'au' : 'km'; }
+function PUnitAuto(P) { return P < 2 * 86400 ? 'h' : P < 2 * 365.25 * 86400 ? 'd' : 'y'; }
+const P_UNIT = { h: 3600, d: 86400, y: 365.25 * 86400 };
+function aScale(u, p) { return u === 'au' ? AU : u === 'r' ? (p ? sim.rad[p.index] : 1) : 1; }
+function elDisplay(key, el, p) {
+  if (key === 'a') { const u = ED.aU || aUnitAuto(el.a); return { v: Math.abs(el.a) / aScale(u, p), u }; }
+  if (key === 'P') { const u = ED.PU || PUnitAuto(el.period); return { v: el.period / P_UNIT[u], u }; }
+  return { v: el[key] };
+}
+let elDrag = null; // { b, base, t0 } while an element slider is held
+function beginElDrag() {
+  if (elDrag || !focus) return null;
+  const c = curElements(focus); if (!c) return null;
+  pushUndo('zmiana orbity: ' + focus.name);
+  untrack(focus); moonsOf(focus).forEach(untrack);
+  elDrag = { b: focus, base: c, t0: simTime };
+  return elDrag;
+}
+function endElDrag() {
+  if (!elDrag) return;
+  elDrag = null; sim.snapshot(); afterStructureChange(); refreshEditor(true);
+}
+function commitElement(key, val) {
+  const c = curElements(focus); if (!c) return;
+  const el = withElement(c, key, val, 0); if (!el) return;
+  pushUndo('zmiana orbity: ' + focus.name);
+  untrack(focus); moonsOf(focus).forEach(untrack);
+  putOnOrbit(focus, c.p, el, c.mu, c.F.f);
+  sim.snapshot(); afterStructureChange(); refreshEditor(true);
+}
+document.querySelectorAll('#orbEls .el-row').forEach((row) => {
+  const key = row.dataset.el, inp = row.querySelector('.el-in'), sl = row.querySelector('.el-sl'), live = row.querySelector('.el-live'), unit = row.querySelector('.el-unit');
+  inp.onchange = () => {
+    let v = num(inp.value); if (!isFinite(v)) { refreshEditor(true); return; }
+    const c = curElements(focus); if (!c) return;
+    if (key === 'a') v *= aScale(unit.value, c.p);
+    if (key === 'P') v *= P_UNIT[unit.value];
+    if ((key === 'a' || key === 'P') && !(v > 0)) { refreshEditor(true); return; }
+    commitElement(key, v);
+  };
+  inp.onkeydown = (e) => { if (e.key === 'Enter') inp.blur(); };
+  if (unit) unit.onchange = () => { if (key === 'a') ED.aU = unit.value; else ED.PU = unit.value; saveED(); refreshEditor(true); };
+  if (sl) {
+    sl.addEventListener('pointerdown', beginElDrag);
+    sl.addEventListener('keydown', (e) => { if (/^(Arrow|Page|Home|End)/.test(e.key)) beginElDrag(); });
+    sl.addEventListener('input', () => {
+      const d = elDrag || beginElDrag(); if (!d || !aliveB(d.b) || !aliveB(d.base.p)) return;
+      const el = withElement(d.base, key, +sl.value, (simTime - d.t0) / 1000); if (!el) return;
+      putOnOrbit(d.b, d.base.p, el, d.base.mu, d.base.F.f);
+      inp.value = fmtIn(+sl.value, 5);
+      predVersion++;
+    });
+    sl.addEventListener('change', endElDrag);
+  }
+  if (live) { // semi-major axis: ×/÷10 around the value at the start of the drag
+    live.addEventListener('pointerdown', beginElDrag);
+    live.addEventListener('input', () => {
+      const d = elDrag || beginElDrag(); if (!d || !aliveB(d.b) || !aliveB(d.base.p)) return;
+      const el = withElement(d.base, 'a', Math.pow(10, +live.value), (simTime - d.t0) / 1000);
+      putOnOrbit(d.b, d.base.p, el, d.base.mu, d.base.F.f);
+      inp.value = fmtIn(Math.abs(el.a) / aScale(unit.value, d.base.p), 5);
+      predVersion++;
+    });
+    live.addEventListener('change', endElDrag);
+  }
+});
+function buildParentSelect() {
+  const b = focus, sel = $('orbParent');
+  if (document.activeElement === sel) return;
+  const pos = sim.pos(b.index), cur = orbParent(b);
+  const cand = sim.bodies.filter((c) => c !== b && nonProbe(c) && !c.hidden && sim.gm[c.index] > sim.gm[b.index] && !['asteroid', 'comet', 'kbo', 'centaur'].includes(c.def?.type))
+    .map((c) => ({ c, d: len(sub(sim.pos(c.index), pos)) })).sort((x, y) => x.d - y.d).slice(0, 40);
+  if (cur && !cand.some((x) => x.c === cur)) cand.unshift({ c: cur, d: len(sub(sim.pos(cur.index), pos)) });
+  sel.innerHTML = `<option value="">Automatycznie${cur && !b.parentLock ? ` (${cur.name})` : ''}</option>` +
+    cand.map(({ c, d }) => `<option value="${c.id}">${c.name.replace(/</g, '&lt;')} · ${fmtDist(d)}</option>`).join('');
+  sel.value = b.parentLock && aliveB(cur) && cur.id === b.parentLock ? b.parentLock : '';
+}
+$('orbParent').onchange = (e) => {
+  const b = focus, id = e.target.value;
+  pushUndo('zmiana ciała centralnego');
+  b.parentLock = id || null;
+  computePrimaries(); predVersion++; buildList();
+  const p = orbParent(b);
+  if (p) toast(`Orbita ${b.name} liczona teraz względem: ${p.name}. „Ustaw orbitę” nada prędkość orbity kołowej.`);
+  refreshEditor(true);
+};
+$('autoOrbitBtn').onclick = () => {
+  const b = focus, p = orbParent(b); if (!p) return;
+  pushUndo('orbita wokół: ' + p.name);
+  untrack(b); moonsOf(b).forEach(untrack);
+  const { r, v } = relState(b, p);
+  let h = cross(r, v);
+  if (len(h) < 1e-9 * len(r) * Math.max(len(v), 1e-9)) h = poleOf(p) || [0, 0, 1];
+  let n = norm(h);
+  if (Math.abs(dot(n, norm(r))) > 0.999) n = norm(cross(r, [1, 0, 0]));
+  const dir = norm(cross(n, r)), vc = Math.sqrt((sim.gm[p.index] + sim.gm[b.index]) / len(r));
+  const V = add(sim.vel(p.index), scale(dir, vc)), i = b.index, dv = sub(V, sim.vel(i));
+  for (const m of moonsOf(b)) { const k = m.index; sim.vx[k] += dv[0]; sim.vy[k] += dv[1]; sim.vz[k] += dv[2]; }
+  sim.vx[i] = V[0]; sim.vy[i] = V[1]; sim.vz[i] = V[2];
+  sim.snapshot(); afterStructureChange();
+  toast(`${b.name} krąży po orbicie kołowej wokół: ${p.name} (${fmtSpeed(vc)})`);
+};
+document.querySelectorAll('#orbRef button').forEach((x) => { x.onclick = () => { ED.ref = x.dataset.ref; refreshEditor(true); }; });
+$('orbCarry').checked = ED.carry !== false;
+$('orbCarry').onchange = (e) => { ED.carry = e.target.checked; saveED(); };
+
+// ---- rotation
+// The globe is drawn with its geographic north pole up; `per` < 0 means it turns backwards around that pole
+// (Venus, Uranus). The spin axis shown as the tilt is the right-handed one, so Venus has 177°.
+function poleOf(b) {
+  if (b.spin) return b.spin.P;
+  if (b._P) return b._P;
+  return frames[b.def?.id]?.P || null;
+}
+function spinNow(b) {
+  if (b.lockRot || (!b.spin && b.def.locked && b.lockRot !== false)) { const el = b.orbitEl; return { locked: true, per: el && el.e < 1 ? el.period : Infinity, P: b._P || [0, 0, 1] }; }
+  if (b.spin) return { per: b.spin.per || Infinity, P: b.spin.P }; // stored 0 = not turning
+  if (b.def.W0 !== undefined && frames[b.def.id]) return { per: 86400 * 360 / b.def.Wd, P: frames[b.def.id].P, real: true };
+  if (b.def.spinH) return { per: b.def.spinH * 3600, P: b._P || [0, 0, 1], tumble: true };
+  return { per: 86400, P: [0, 0, 1] };
+}
+function spinOrient(b, tMs) {
+  const s = b.spin, { Q, R } = spinBasis(s.P);
+  const ang = s.ph0 + (s.per ? 2 * Math.PI * ((tMs - s.t0) / 1000) / s.per : 0);
+  return { P: s.P, PM: add(scale(Q, Math.cos(ang)), scale(R, Math.sin(ang))) };
+}
+// take over the current orientation as an editable spin, without a visible jump
+function ensureSpin(b) {
+  if (b.spin) return b.spin;
+  const s = spinNow(b);
+  const P = b._P || s.P, PM = b._PM || spinBasis(P).Q, { Q, R } = spinBasis(P);
+  b.spin = { P: [...P], per: isFinite(s.per) ? s.per : 0, ph0: Math.atan2(dot(PM, R), dot(PM, Q)), t0: simTime };
+  b.lockRot = false;
+  return b.spin;
+}
+function tiltRefNormal(b) {
+  const p = orbParent(b);
+  if (p) { const { r, v } = relState(b, p), h = cross(r, v); if (len(h) > 0) return { N: norm(h), what: 'względem orbity' }; }
+  return { N: [0, 0, 1], what: 'względem ekliptyki' };
+}
+function setSpin(label, fn) {
+  const b = focus; pushUndo(label);
+  ensureSpin(b);
+  const { Q, R } = spinBasis(b.spin.P), PM = b._PM || Q; // keep the meridian where it is
+  fn(b.spin, b);
+  const B = spinBasis(b.spin.P), pm = norm(sub(PM, scale(b.spin.P, dot(PM, b.spin.P))));
+  b.spin.ph0 = len(pm) > 1e-6 ? Math.atan2(dot(pm, B.R), dot(pm, B.Q)) : 0; b.spin.t0 = simTime;
+  void Q; void R;
+  refreshEditor(true);
+}
+function setDay(sec) { setSpin('zmiana długości doby', (s) => { s.per = sec === Infinity ? 0 : (s.per < 0 ? -1 : 1) * sec; }); }
+$('dayInput').onchange = (e) => { const v = num(e.target.value); if (v > 0) setDay(v * { h: 3600, d: 86400, m: 60 }[$('dayUnit').value]); else refreshEditor(true); };
+$('dayUnit').value = ED.dayU;
+$('dayUnit').onchange = (e) => { ED.dayU = e.target.value; saveED(); refreshEditor(true); };
+document.querySelectorAll('[data-day]').forEach((btn) => { btn.onclick = () => {
+  const s = spinNow(focus), a = btn.dataset.day;
+  if (a === 'stop') setDay(Infinity); else setDay(Math.abs(isFinite(s.per) ? s.per : 86400) * +a);
+}; });
+{ // day length slider: ×/÷10 around the value at the start of the drag
+  const sl = $('dayLive'); let base = null;
+  sl.addEventListener('pointerdown', () => { if (!focus || base) return; pushUndo('zmiana długości doby'); const s = ensureSpin(focus); base = { b: focus, per: s.per || 86400, PM: focus._PM }; });
+  sl.addEventListener('input', () => {
+    if (!base || !aliveB(base.b)) return;
+    const s = base.b.spin, PM = base.b._PM || spinBasis(s.P).Q, B = spinBasis(s.P);
+    s.per = (base.per < 0 ? -1 : 1) * Math.pow(10, +sl.value); s.ph0 = Math.atan2(dot(PM, B.R), dot(PM, B.Q)); s.t0 = simTime;
+    refreshEditor(true);
+  });
+  sl.addEventListener('change', () => { base = null; refreshEditor(true); });
+}
+function setTilt(deg) {
+  setSpin('zmiana nachylenia osi', (s, b) => {
+    const { N } = tiltRefNormal(b), sgn = Math.sign(s.per || 1);
+    const S = tiltAxis(N, scale(s.P, sgn), deg); // right-handed spin axis
+    s.P = scale(S, sgn);
+  });
+}
+$('tiltInput').onchange = (e) => { const v = num(e.target.value); if (v >= 0 && v <= 180) setTilt(v); else refreshEditor(true); };
+document.querySelectorAll('[data-tilt]').forEach((btn) => { btn.onclick = () => setTilt(+btn.dataset.tilt); });
+{
+  const sl = $('tiltSl'); let held = false;
+  sl.addEventListener('pointerdown', () => { if (!focus || held) return; held = true; pushUndo('zmiana nachylenia osi'); ensureSpin(focus); });
+  sl.addEventListener('input', () => {
+    if (!held) { setTilt(+sl.value); return; }
+    const b = focus, s = b.spin, { N } = tiltRefNormal(b), sgn = Math.sign(s.per || 1), PM = b._PM || spinBasis(s.P).Q;
+    s.P = scale(tiltAxis(N, scale(s.P, sgn), +sl.value), sgn);
+    const B = spinBasis(s.P), pm = norm(sub(PM, scale(s.P, dot(PM, s.P))));
+    s.ph0 = Math.atan2(dot(pm, B.R), dot(pm, B.Q)); s.t0 = simTime;
+    $('tiltInput').value = fmtIn(+sl.value, 4);
+  });
+  sl.addEventListener('change', () => { held = false; refreshEditor(true); });
+}
+$('rotLock').onchange = (e) => {
+  const b = focus; pushUndo(e.target.checked ? 'obrót synchroniczny' : 'swobodny obrót');
+  if (e.target.checked) { b.lockRot = true; b.spin = null; }
+  else { b.lockRot = false; const el = b.orbitEl; ensureSpin(b); b.spin.per = el && el.e < 1 ? el.period : 86400; }
+  refreshEditor(true);
+};
+$('rotReset').onclick = () => { const b = focus; pushUndo('prawdziwy obrót: ' + b.name); b.spin = null; b.lockRot = null; refreshEditor(true); };
+
+// ---- structure: composition, temperature, atmosphere, rings
+const GH_DEFAULT = { earth: 33, venus: 505, mars: 5, titan: 12 };
+const ATMOS = [
+  { k: 'none', name: 'Brak' },
+  { k: 'earth', name: 'Ziemska', p: 1.013, gh: 33 },
+  { k: 'mars', name: 'Marsa', p: 0.0064, gh: 5 },
+  { k: 'venus', name: 'Wenus', p: 92, gh: 505 },
+  { k: 'titan', name: 'Tytana', p: 1.47, gh: 12 },
+].filter((a) => a.k === 'none' || BODIES.find((d) => d.id === a.k)?.atmosphere);
+const atmoOf = (b) => b.atmK || (b.def.atmosphere ? (ATMOS.find((a) => a.k === b.def.id) ? b.def.id : 'earth') : 'none');
+function atmoScaled(k, f) {
+  const a = BODIES.find((d) => d.id === k).atmosphere;
+  return { ...a, rayleigh: a.rayleigh.map((x) => x * f), mie: a.mie * f, sun: a.sun };
+}
+function compOf(b) { return b.comp || defaultComp(b, rhoOf(sim.gm[b.index], sim.rad[b.index])); }
+function tempOf(b) {
+  const i = b.index;
+  const F = stellarFluxAt(i), A = b.albedo ?? b.def.albedo ?? 0.3;
+  const Teq = Math.pow(F * (1 - A) / (4 * 5.670374e-8), 0.25);
+  const gh = b.gh ?? GH_DEFAULT[b.def.id] ?? 0, extra = b.tAdd || 0;
+  const flash = Math.max(0, (b.heat || 0) - (b.heatHold || 0)) * 1500; // impacts, tides, accretion
+  return { Teq, gh, extra, flash, A, T: Math.max(2.7, Teq + gh + extra + flash) };
+}
+function setTemp(target) {
+  const b = focus; pushUndo('zmiana temperatury');
+  if (target === null) { b.tAdd = 0; b.heatHold = 0; }
+  else {
+    const t = tempOf(b);
+    b.tAdd = Math.max(2.7, target) - t.Teq - t.gh - t.flash;
+    b.heatHold = Math.max(0, Math.min(1.6, (target - 900) / 1500)); // above ~900 K rock glows; molten from ~1500 K
+    b.heat = Math.max(b.heat || 0, b.heatHold); b.heat0 = null;
+  }
+  refreshEditor(true);
+}
+$('tempInput').onchange = (e) => { const v = num(e.target.value); if (v > 0) setTemp(v); else refreshEditor(true); };
+document.querySelectorAll('[data-temp]').forEach((btn) => { btn.onclick = () => setTemp(btn.dataset.temp === 'reset' ? null : +btn.dataset.temp); });
+// composition sliders change the density; the body keeps its radius unless the radius is locked (then the mass stays)
+function compRows() {
+  const box = $('compRows');
+  box.innerHTML = COMP.map((c) => `<div class="el-row comp-row" data-comp="${c.k}"><label><i style="background:${c.c}"></i>${c.name}</label><input type="text" class="el-in"><span class="unit unit-box">%</span><input type="range" class="el-sl" min="0" max="100" step="0.5"></div>`).join('');
+  box.querySelectorAll('.comp-row').forEach((row) => {
+    const key = row.dataset.comp, sl = row.querySelector('.el-sl'), inp = row.querySelector('.el-in');
+    let base = null;
+    const begin = () => { if (base || !focus) return; pushUndo('zmiana składu'); untrack(focus); base = { b: focus, comp: compOf(focus), gm: sim.gm[focus.index], rad: sim.rad[focus.index] }; };
+    const apply = (pct) => {
+      const b = base.b; if (!aliveB(b)) return;
+      const comp = setFraction(base.comp, key, pct / 100);
+      const rho = rhoOf(base.gm, base.rad) * mixRho(comp) / mixRho(base.comp);
+      const keepMass = ED.lock === 'mass';
+      setGMR(b, keepMass ? base.gm : gmOf(base.rad, rho), keepMass ? radOf(base.gm, rho) : base.rad);
+      b.comp = comp; predVersion++;
+    };
+    sl.addEventListener('pointerdown', begin);
+    sl.addEventListener('input', () => { begin(); apply(+sl.value); refreshEditor(true); });
+    sl.addEventListener('change', () => { base = null; sim.snapshot(); afterStructureChange(); });
+    inp.onchange = () => { const v = num(inp.value); if (!(v >= 0 && v <= 100)) { refreshEditor(true); return; } begin(); apply(v); base = null; sim.snapshot(); afterStructureChange(); };
+  });
+}
+compRows();
+$('atmoSeg').innerHTML = ATMOS.map((a) => `<button data-atmo="${a.k}">${a.name}</button>`).join('');
+function setAtmo(k, f) {
+  const b = focus, preset = ATMOS.find((a) => a.k === k);
+  editBody(k === 'none' ? 'usunięcie atmosfery' : 'atmosfera: ' + preset.name, (x) => {
+    x.atmK = k; x.atmF = k === 'none' ? 1 : f;
+    x.def = { ...x.def, atmosphere: k === 'none' ? undefined : atmoScaled(k, x.atmF) };
+    x.gh = k === 'none' ? 0 : Math.round(preset.gh * Math.pow(x.atmF, 0.4)); // a thicker atmosphere traps more heat
+  });
+  void b;
+}
+document.querySelectorAll('#atmoSeg button').forEach((x) => { x.onclick = () => setAtmo(x.dataset.atmo, focus.atmK === x.dataset.atmo ? focus.atmF || 1 : 1); });
+$('ringOn').onchange = (e) => {
+  const on = e.target.checked;
+  editBody(on ? 'dodanie pierścieni' : 'usunięcie pierścieni', (x) => {
+    const sat = BODIES.find((d) => d.id === 'saturn').rings, R = x.def.radius || x.radius;
+    x.def = { ...x.def, rings: on ? { ...sat, inner: R * 1.4, outer: R * 2.4 } : undefined };
+  });
+};
+// the plain number rows of the structure page: albedo, greenhouse, air density, ring edges
+const PP = {
+  albedo: { get: (b) => tempOf(b).A, set: (b, v) => { b.albedo = Math.max(0, Math.min(1, v)); }, label: 'zmiana albedo', live: true },
+  gh: { get: (b) => tempOf(b).gh, set: (b, v) => { b.gh = Math.max(0, v); }, label: 'zmiana efektu cieplarnianego', live: true },
+  atmo: { get: (b) => Math.log10(b.atmF || 1), shown: (b) => (ATMOS.find((a) => a.k === atmoOf(b))?.p || 0) * (b.atmF || 1), parse: (b, v) => Math.log10(v / (ATMOS.find((a) => a.k === atmoOf(b))?.p || 1)),
+    commit: (b, v) => setAtmo(atmoOf(b), Math.pow(10, Math.max(-2, Math.min(2, v)))) },
+  ringIn: { get: (b) => b.def.rings ? b.def.rings.inner / b.def.radius : 0, commit: (b, v) => editBody('zmiana pierścieni', (x) => { const r = x.def.rings; x.def = { ...x.def, rings: { ...r, inner: Math.max(1.02, Math.min(v, r.outer / x.def.radius - 0.05)) * x.def.radius } }; }) },
+  ringOut: { get: (b) => b.def.rings ? b.def.rings.outer / b.def.radius : 0, commit: (b, v) => editBody('zmiana pierścieni', (x) => { const r = x.def.rings; x.def = { ...x.def, rings: { ...r, outer: Math.max(v, r.inner / x.def.radius + 0.05) * x.def.radius } }; }) },
+};
+document.querySelectorAll('[data-pp]').forEach((row) => {
+  const k = row.dataset.pp, d = PP[k], sl = row.querySelector('.el-sl'), inp = row.querySelector('.el-in');
+  let held = false;
+  sl.addEventListener('pointerdown', () => { if (d.live && !held) { held = true; pushUndo(d.label); } });
+  sl.addEventListener('input', () => {
+    const b = focus; if (!b) return;
+    if (d.live) { if (!held) { held = true; pushUndo(d.label); } d.set(b, +sl.value); refreshEditor(true); }
+    else inp.value = fmtIn(d.shown ? d.shown({ ...b, atmF: Math.pow(10, +sl.value) }) : +sl.value, 3);
+  });
+  sl.addEventListener('change', () => { if (d.live) held = false; else d.commit(focus, +sl.value); });
+  inp.onchange = () => {
+    const b = focus; let v = num(inp.value); if (!isFinite(v)) { refreshEditor(true); return; }
+    if (d.parse) v = d.parse(b, v);
+    if (d.live) { pushUndo(d.label); d.set(b, v); refreshEditor(true); } else d.commit(b, v);
+  };
+});
+
+// ---- refresh: the visible page only, never a field that is being typed in or a slider that is held
+function setVal(el, v) { if (el && document.activeElement !== el) el.value = v; }
+function rowsHtml(rows) { return rows.map(([k, v]) => `<tr><td>${k}</td><td>${v}</td></tr>`).join(''); }
+function refreshEditor(force) {
+  const b = focus; if (!b || !b.vis) return;
+  if (!force && activeTab !== 'obj') return;
+  const subs = subsFor(b);
+  document.querySelectorAll('#objSeg button').forEach((x) => { x.style.display = subs[x.dataset.sub] ? '' : 'none'; });
+  if (!subs[ED.sub]) { showSub('gen'); return; }
+  const i = b.index;
+  if (ED.sub === 'gen') {
+    const bh = b.blackHole, probe = b.def.type === 'probe';
+    document.querySelector('[data-q=rad]').style.display = bh ? 'none' : '';
+    document.querySelector('[data-q=rho]').style.display = bh || probe ? 'none' : '';
+    document.querySelectorAll('[data-lock]').forEach((x) => { x.style.display = bh || probe ? 'none' : ''; });
+    $('diamNote').textContent = bh ? '' : `śr. ${fmtDist(sim.rad[i] * 2)}`;
+    setVal($('rhoInput'), fmtIn(rhoOf(sim.gm[i], sim.rad[i]), 4));
+    $('burstBtn').disabled = b.star || bh || probe;
+    $('moonsBtn').disabled = b.star || bh || probe || sim.rad[i] < 50;
+    $('planetsBtn').disabled = !(b.star || bh);
+    $('moonsBtn').style.display = b.star || bh ? 'none' : ''; $('planetsBtn').style.display = b.star || bh ? '' : 'none';
+    $('ringsBtn').disabled = b.star || bh || probe;
+    $('ringsBtn').querySelector('span').textContent = b.def.rings ? 'Usuń pierścienie' : 'Pierścienie';
+  } else if (ED.sub === 'orb') {
+    const c = curElements(b), p = c?.p;
+    buildParentSelect();
+    $('autoOrbitBtn').disabled = !p;
+    const canEq = !!(p && poleOf(p));
+    document.querySelectorAll('#orbRef button').forEach((x) => {
+      x.classList.toggle('active', x.dataset.ref === (c ? c.F.kind : 'ecl'));
+      if (x.dataset.ref === 'eq') { x.disabled = !canEq; x.textContent = p && canEq ? `Równik: ${p.name}` : 'Równik ciała'; }
+    });
+    $('orbEls').classList.toggle('off', !c);
+    $('orbHint').textContent = !p ? 'To ciało niczego nie okrąża (jest najcięższe w swoim otoczeniu). Wybierz poniżej ciało, wokół którego ma krążyć.'
+      : c.el.e >= 1 ? `Tor otwarty (hiperbola): ${b.name} ucieka od ${p.name}. Zmniejsz mimośród poniżej 1, aby go związać.`
+        : 'Przeciągaj suwaki, aby zmieniać orbitę na żywo. Każda zmiana to jeden krok cofania (Ctrl+Z).';
+    for (const row of document.querySelectorAll('#orbEls .el-row')) {
+      const key = row.dataset.el, inp = row.querySelector('.el-in'), sl = row.querySelector('.el-sl'), unit = row.querySelector('.el-unit');
+      if (!c) { setVal(inp, '—'); continue; }
+      const held = elDrag && document.activeElement === sl;
+      const d = elDisplay(key, c.el, p);
+      if (unit && document.activeElement !== unit) unit.value = d.u;
+      const hyper = c.el.e >= 1;
+      row.classList.toggle('off', hyper && (key === 'P' || key === 'M'));
+      if (!held) setVal(inp, hyper && key === 'P' ? '∞' : fmtIn(d.v, 6));
+      if (sl && !held) sl.value = d.v;
+      const lv = row.querySelector('.el-live'); if (lv && document.activeElement !== lv) lv.value = Math.log10(Math.abs(c.el.a));
+    }
+    if (c) {
+      const el = c.el, { r, v } = relState(b, p);
+      const rows = [['Odległość teraz', fmtDist(len(r))], ['Prędkość względem ' + p.name, fmtSpeed(len(v))], [el.e < 1 ? 'Perycentrum / apocentrum' : 'Perycentrum', el.e < 1 ? `${fmtDist(el.rp)} / ${fmtDist(el.ra)}` : fmtDist(el.rp)]];
+      if (el.rp < sim.rad[p.index] + sim.rad[i]) rows.push(['Uwaga', `<b class="warn">orbita przecina ${p.name}: zderzenie</b>`]);
+      const rh = aliveB(p.primary) ? hillRadius(p) : 0;
+      if (rh > 0 && el.e < 1 && el.ra > rh * 0.5) rows.push(['Stabilność', `<b class="warn">apocentrum poza połową sfery Hilla ${p.name} (${fmtDist(rh)})</b>`]);
+      $('orbRows').innerHTML = rowsHtml(rows);
+    } else $('orbRows').innerHTML = '';
+  } else if (ED.sub === 'rot') {
+    const s = spinNow(b), { N, what } = tiltRefNormal(b);
+    const S = scale(s.P, Math.sign(s.per || 1)), tilt = angleDeg(S, N);
+    const per = Math.abs(s.per), u = $('dayUnit').value;
+    setVal($('dayInput'), isFinite(per) ? fmtIn(per / { h: 3600, d: 86400, m: 60 }[u], 6) : '∞');
+    if (isFinite(per) && per > 0) setVal($('dayLive'), Math.log10(per));
+    setVal($('tiltInput'), fmtIn(tilt, 4)); if (document.activeElement !== $('tiltSl')) $('tiltSl').value = tilt;
+    $('tiltRef').textContent = what;
+    $('rotLock').checked = !!s.locked;
+    const off = !!s.locked;
+    $('dayInput').disabled = $('dayLive').disabled = $('tiltInput').disabled = $('tiltSl').disabled = off;
+    document.querySelectorAll('[data-day],[data-tilt]').forEach((x) => { x.disabled = off; });
+    $('rotHint').textContent = s.locked ? `Obrót synchroniczny: ${b.name} obraca się raz na obieg i zwraca zawsze tę samą stronę do ${orbParent(b)?.name || 'ciała centralnego'}.`
+      : s.real && !b.spin ? 'Teraz: prawdziwy obrót według IAU. Zmiana doby lub osi zastąpi go Twoimi wartościami.' : 'Doba i nachylenie osi zmieniają obrót kuli na żywo.';
+    const rows = [['Kierunek obrotu', !isFinite(per) ? 'brak obrotu' : tilt > 90 ? 'wsteczny' : 'prosty'], ['Prędkość na równiku', isFinite(per) ? fmtSpeed(2 * Math.PI * sim.rad[i] / per) : '0 m/s']];
+    if (isFinite(per) && per > 0) { const g = sim.gm[i] / sim.rad[i] ** 2, w = 2 * Math.PI / per, cf = w * w * sim.rad[i]; rows.push(['Siła odśrodkowa / grawitacja', fmtNum(cf / g * 100) + ' %' + (cf > g ? ' <b class="warn">rozpada się</b>' : '')]); }
+    $('rotRows').innerHTML = rowsHtml(rows);
+    $('rotReset').style.display = b.spin || b.lockRot != null ? '' : 'none';
+  } else if (ED.sub === 'phys') {
+    const comp = compOf(b);
+    $('compNote').textContent = comp.known && !b.comp ? 'szacunek z literatury' : b.comp ? 'Twoje wartości' : 'szacunek z gęstości';
+    $('compBar').innerHTML = COMP.map((c) => `<i style="width:${(comp[c.k] * 100).toFixed(2)}%;background:${c.c}" title="${c.name}"></i>`).join('');
+    for (const row of document.querySelectorAll('.comp-row')) {
+      const k = row.dataset.comp, sl = row.querySelector('.el-sl');
+      setVal(row.querySelector('.el-in'), fmtIn(comp[k] * 100, 3));
+      if (document.activeElement !== sl) sl.value = comp[k] * 100;
+    }
+    const t = tempOf(b);
+    $('tempRows').innerHTML = rowsHtml([['Od gwiazd (równowagowa)', `${Math.round(t.Teq)} K`], ['Efekt cieplarniany', `+${Math.round(t.gh)} K`],
+      ...(t.extra ? [['Ciepło wewnętrzne (Twoje)', `${t.extra > 0 ? '+' : ''}${Math.round(t.extra)} K`]] : []), ...(t.flash > 1 ? [['Po zderzeniu / pływach', `+${Math.round(t.flash)} K`]] : []),
+      ['Powierzchnia', `<b>${Math.round(t.T)} K (${Math.round(t.T - 273.15)} °C)</b>${t.T > 1500 ? ' · stopiona' : t.T > 273 && t.T < 373 && atmoOf(b) !== 'none' ? ' · ciekła woda możliwa' : ''}`]]);
+    setVal($('tempInput'), String(Math.round(t.T)));
+    const ak = atmoOf(b);
+    document.querySelectorAll('#atmoSeg button').forEach((x) => x.classList.toggle('active', x.dataset.atmo === ak));
+    for (const row of document.querySelectorAll('[data-pp]')) {
+      const k = row.dataset.pp, d = PP[k], sl = row.querySelector('.el-sl');
+      const off = (k === 'atmo' && ak === 'none') || ((k === 'ringIn' || k === 'ringOut') && !b.def.rings);
+      row.classList.toggle('off', off);
+      if (off) { setVal(row.querySelector('.el-in'), '—'); continue; }
+      if (document.activeElement !== sl) sl.value = d.get(b);
+      setVal(row.querySelector('.el-in'), fmtIn(d.shown ? d.shown(b) : d.get(b), k === 'gh' ? 4 : 3));
+    }
+    $('ringOn').checked = !!b.def.rings;
+  }
+}
+// the general page keeps the old fill (mass, radius, speed) and adds units, density and locks
+{ const orig = fillEditor; fillEditor = function () {
+  orig();
+  const i = focus.index;
+  setVal($('massInput'), fmtIn(sim.gm[i] / G / M_UNIT[ED.mU], 6));
+  setVal($('radiusInput'), fmtIn(sim.rad[i] / R_UNIT[ED.rU], 6));
+  const p = aliveB(focus.primary) ? focus.primary : null;
+  const vv = p ? len(sub(sim.vel(i), sim.vel(p.index))) : len(sim.vel(i));
+  setVal($('velInput'), fmtIn(vv, 6));
+  setVal($('massLive'), Math.log10(sim.gm[i] / G)); setVal($('radiusLive'), Math.log10(sim.rad[i]));
+  setVal($('rhoLive'), Math.log10(rhoOf(sim.gm[i], sim.rad[i]))); setVal($('velLive'), Math.log10(Math.max(vv, 0.01)));
+}; }
+{ const orig = buildInfo; buildInfo = function () { orig(); syncLocks(); refreshEditor(true); }; }
+{ const orig = updateInfo; updateInfo = function () { orig(); if (!elDrag) refreshEditor(false); }; }
+syncLocks();
+showSub(ED.sub === 'look' || !ED.sub ? 'gen' : ED.sub);
+
+// ---- actions
+// Break the body into fragments that fly apart faster than its escape speed, plus a cloud of fine debris.
+function explodeBody(b) {
+  if (!aliveB(b) || b.star || b.blackHole || b.def.type === 'probe') return;
+  pushUndo('rozbicie: ' + b.name);
+  untrack(b); sim.snapshot();
+  const m = b.GM, R = b.radius, pos = [...b.pos], vel = [...b.vel], vEsc = Math.sqrt(2 * m / R);
+  const K = Math.max(6, Math.min(14, 190 - sim.n)), w = [];
+  for (let k = 1; k <= K; k++) w.push(Math.pow(k, -3 / 2.85) * (0.7 + 0.6 * Math.random()));
+  const wsum = w.reduce((a, c) => a + c, 0), rho = m / R ** 3, nb = [];
+  const golden = Math.PI * (3 - Math.sqrt(5));
+  for (let k = 0; k < K; k++) {
+    const mk = m * 0.85 * w[k] / wsum, rk = Math.cbrt(mk / rho);
+    const z = 1 - 2 * (k + 0.5) / K, rr = Math.sqrt(1 - z * z), ph = k * golden;
+    const dir = norm(add([rr * Math.cos(ph), rr * Math.sin(ph), z], scale(randomUnit(), 0.15)));
+    const off = scale(dir, R * 2 + rk);
+    const def = { id: 'frag' + Date.now() + '_' + (++fragCounter), name: `${b.name}: odłamek ${k + 1}`, type: 'custom', GM: mk, radius: rk, color: b.color,
+      texture: b.def.texture, procedural: b.def.texture ? undefined : (b.def.procedural || { base: '#7a6a5a', light: '#cdbca8', dark: '#3a2e24', craters: 0.5 }) };
+    nb.push(makeBody(def, add(pos, off), add(vel, add(scale(dir, vEsc * (1.15 + 0.6 * Math.random())), scale(randomUnit(), vEsc * 0.08))), { gen: (b.gen || 0) + 1, heat: 0.7 }));
+  }
+  for (let k = 0; k < 4000; k++) { const d = randomUnit(); debris.add(add(pos, scale(d, R * (0.5 + 1.5 * Math.random()))), add(vel, scale(d, vEsc * (0.8 + 1.4 * Math.random()))), 0.06 + 0.1 * Math.random()); }
+  addFlash(pos, R * 25, new THREE.Color(6, 4, 2.5));
+  const wasFocus = focus === b;
+  detachVisual(b); sim.removeBody(b);
+  sim.addBodies(nb); nb.forEach(attachVisual);
+  if (wasFocus) { focus = nb[0]; transition = null; cam.distT = Math.max(cam.distT, R * 12); }
+  afterStructureChange();
+  toast(`${b.name} rozbity na ${K} odłamków i chmurę pyłu (prędkość ucieczki ${fmtSpeed(vEsc)})`);
+}
+// A sphere of light leaving the body at c, fixed in space where it was sent from; the label shows light travel time.
+const pulseMat = () => new THREE.ShaderMaterial({
+  transparent: true, depthWrite: false, side: THREE.DoubleSide, blending: THREE.AdditiveBlending,
+  uniforms: { uC: { value: new THREE.Color(0.75, 0.88, 1) }, uA: { value: 1 } },
+  vertexShader: `#include <common>
+    #include <logdepthbuf_pars_vertex>
+    varying vec3 vN; varying vec3 vV;
+    void main() { vec4 mv = modelViewMatrix * vec4(position, 1.0); vN = normalize(normalMatrix * normal); vV = normalize(-mv.xyz);
+      gl_Position = projectionMatrix * mv;
+      #include <logdepthbuf_vertex>
+    }`,
+  fragmentShader: `#include <logdepthbuf_pars_fragment>
+    uniform vec3 uC; uniform float uA; varying vec3 vN; varying vec3 vV;
+    void main() {
+      #include <logdepthbuf_fragment>
+      float f = 1.0 - abs(dot(normalize(vN), normalize(vV)));
+      gl_FragColor = vec4(uC * (0.035 + 0.9 * pow(f, 4.0)) * uA, 1.0);
+    }`,
+});
+const PULSE_GEO = new THREE.SphereGeometry(1, 96, 48);
+function lightPulse(b) {
+  if (!aliveB(b)) return;
+  if (pulses.length >= 4) removePulse(pulses[0]);
+  const mesh = new THREE.Mesh(PULSE_GEO, pulseMat()); mesh.frustumCulled = false; mesh.renderOrder = 5;
+  scene.add(mesh);
+  const el = document.createElement('div'); el.className = 'pulse-label'; $('labels').appendChild(el);
+  pulses.push({ p0: [...sim.pos(b.index)], t0: simTime, r0: sim.rad[b.index], mesh, el, name: b.name });
+  toast(`Błysk światła z: ${b.name}. Sfera rośnie z prędkością światła w czasie symulacji (przyspiesz czas, aby ją zobaczyć).`);
+}
+function removePulse(p) { scene.remove(p.mesh); p.mesh.material.dispose(); p.el.remove(); pulses.splice(pulses.indexOf(p), 1); }
+const _pv = new THREE.Vector3(), _pr = new THREE.Vector3();
+function updatePulses() {
+  for (const p of [...pulses]) {
+    const dt = (simTime - p.t0) / 1000, R = p.r0 + dt * C_KMS;
+    if (dt < 0 || R > 3e15) { removePulse(p); continue; } // went back before the flash, or past ~300 light years
+    toThree(sub(p.p0, origin), p.mesh.position); p.mesh.scale.setScalar(Math.max(R, 1e-3));
+    const camD = camera.position.distanceTo(p.mesh.position);
+    p.mesh.material.uniforms.uA.value = Math.min(1, Math.max(0.15, 3 * R / Math.max(camD, 1)));
+    _pr.setFromMatrixColumn(camera.matrixWorld, 1); // label at the top edge of the sphere as seen from the camera
+    _pv.copy(p.mesh.position).addScaledVector(_pr, R).project(camera);
+    const vis = _pv.z < 1 && Math.abs(_pv.x) < 1.2 && Math.abs(_pv.y) < 1.2;
+    p.el.style.display = vis ? '' : 'none';
+    if (vis) {
+      p.el.style.transform = `translate(${((_pv.x + 1) / 2 * window.innerWidth).toFixed(1)}px, ${((1 - _pv.y) / 2 * window.innerHeight).toFixed(1)}px) translate(-50%, -150%)`;
+      if (frame % 6 === 0) p.el.textContent = `światło z ${p.name}: ${fmtTime(Math.max(dt, 0))} · ${fmtDist(R)}`;
+    }
+  }
+}
+function clearPulses() { while (pulses.length) removePulse(pulses[0]); }
+// a few moons on circular orbits in the equatorial plane, between the Roche limit and a third of the Hill sphere
+function addMoons(b) {
+  if (!aliveB(b) || b.star || b.blackHole) return;
+  const i = b.index, R = sim.rad[i], rh = hillRadius(b);
+  const aMin = Math.max(3 * R, rocheLimit(b) * 1.4), aMax = rh > 0 ? rh * 0.33 : 120 * R;
+  if (aMax < aMin * 1.6) { toast(`${b.name} ma za małą sferę Hilla (${fmtDist(rh)}), aby utrzymać księżyce`); return; }
+  pushUndo('księżyce dla: ' + b.name);
+  const P = poleOf(b) || [0, 0, 1], { Q, R: Rb } = spinBasis(norm(P));
+  const N = 3, have = sim.bodies.filter((x) => x.name.startsWith(b.name + ' ')).length;
+  const ROMAN = ['I', 'II', 'III', 'IV', 'V', 'VI', 'VII', 'VIII', 'IX', 'X', 'XI', 'XII', 'XIII', 'XIV', 'XV'];
+  const PAL = [['#8c8580', '#cfc8c0', '#45403c'], ['#9a7d62', '#d8c0a0', '#4a3a2c'], ['#a9b4bf', '#e6eef5', '#56606a'], ['#7d6f60', '#bfb2a0', '#3a332c']];
+  for (let k = 0; k < N; k++) {
+    const a = aMin * Math.pow(aMax / aMin, (k + 0.3 + 0.4 * Math.random()) / N);
+    const r = Math.max(5, Math.min(2600, R * (0.03 + 0.09 * Math.random()))), rho = 1.8 + Math.random() * 1.6;
+    const gm = gmOf(r, rho), th = Math.random() * 2 * Math.PI, inc = (Math.random() - 0.5) * 0.06;
+    const u = add(scale(Q, Math.cos(th)), scale(Rb, Math.sin(th))), up = norm(P);
+    const rel = scale(norm(add(u, scale(up, inc))), a), vdir = norm(cross(up, u)), pal = PAL[(have + k) % PAL.length];
+    const vrel = scale(vdir, Math.sqrt((sim.gm[i] + gm) / a));
+    spawnPreset({ id: 'moonlet', name: 'Księżyc', GM: gm, radius: r, color: pal[1], procedural: { base: pal[0], light: pal[1], dark: pal[2], craters: 0.8 } }, rel, vrel, b, `${b.name} ${ROMAN[(have + k) % ROMAN.length]}`);
+  }
+  afterStructureChange();
+  toast(`Dodano ${N} księżyce wokół: ${b.name}`);
+}
+// a planetary system: rocky planets inside the snow line, giants outside, roughly evenly spaced in log distance
+function addPlanets(s) {
+  if (!aliveB(s) || !(s.star || s.blackHole)) return;
+  const i = s.index, m = sim.gm[i] / SUN_GM, L = s.blackHole ? 1 : Math.pow(m, m < 0.43 ? 2.3 : 4);
+  const rh = hillRadius(s), snow = 2.7 * AU * Math.sqrt(L);
+  let a = Math.max(0.35 * AU * Math.sqrt(L), sim.rad[i] * 8, s.blackHole ? sim.rad[i] * 1e4 : 0);
+  pushUndo('planety dla: ' + s.name);
+  const P = poleOf(s) || [0, 0, 1], { Q, R: Rb } = spinBasis(norm(P)), up = norm(P);
+  const have = sim.bodies.filter((x) => x.name.startsWith(s.name + ' ') && x.primary === s).length, letters = 'bcdefghijklmnop';
+  let n = 0;
+  for (let k = 0; k < 6; k++) {
+    if (rh > 0 && a > rh * 0.3) break;
+    const rocky = a < snow, src = rocky ? ['mars', 'earth', 'venus'][Math.floor(Math.random() * 3)] : ['jupiter', 'saturn', 'neptune'][Math.floor(Math.random() * 3)];
+    const pr = PRESETS.find((x) => x.id === src), f = rocky ? 0.4 + Math.random() * 1.8 : 0.3 + Math.random() * 1.4;
+    const gm = pr.GM * f, th = Math.random() * 2 * Math.PI, inc = (Math.random() - 0.5) * 0.05;
+    const u = add(scale(Q, Math.cos(th)), scale(Rb, Math.sin(th)));
+    const rel = scale(norm(add(u, scale(up, inc))), a), vrel = scale(norm(cross(up, u)), Math.sqrt((sim.gm[i] + gm) / a));
+    spawnPreset({ ...pr, GM: gm, radius: pr.radius * Math.cbrt(f) }, rel, vrel, s, `${s.name} ${letters[(have + k) % letters.length]}`);
+    n++;
+    a *= 1.6 + Math.random() * 0.6;
+  }
+  afterStructureChange();
+  toast(n ? `Dodano ${n} planet wokół: ${s.name}` : `Wokół ${s.name} nie ma miejsca na stabilne orbity`);
+}
+$('burstBtn').onclick = () => explodeBody(focus);
+$('ringsBtn').onclick = () => { $('ringOn').checked = !focus.def.rings; $('ringOn').onchange({ target: $('ringOn') }); };
+$('pulseBtn').onclick = () => lightPulse(focus);
+// ---- sound wave: sound needs a medium, so the front runs only through the atmosphere (or a star's outer layers)
+// and stops at its edge, where the vacuum begins. Speeds are typical values near the surface.
+const SOUND_ATM = { earth: 0.343, mars: 0.24, venus: 0.41, titan: 0.194 }; // km/s
+const GIANTS = { jupiter: [1.1, 5000], saturn: [0.8, 5000], uranus: [0.65, 4000], neptune: [0.65, 4000] }; // km/s, atmosphere top (km)
+function soundLayers(b) {
+  const R = sim.rad[b.index];
+  if (b.blackHole) return { why: 'Czarna dziura nie ma ośrodka, w którym mógłby biec dźwięk.' };
+  if (b.star) return { layers: [[R + 2000, 8, 'fotosfera i chromosfera'], [R * 3, 150, 'korona']], what: 'zewnętrzne warstwy gwiazdy' };
+  const g = GIANTS[b.def?.id];
+  if (g) return { layers: [[R + g[1], g[0], 'atmosfera']], what: 'atmosferę' };
+  const k = atmoOf(b);
+  if (k === 'none') {
+    const rock = 6; // km/s, P waves in rock
+    return { why: `${b.name} nie ma atmosfery: dźwięk nie wychodzi w próżnię. W samej skale fala biegnie ok. ${rock} km/s i przechodzi przez całe ciało w ${fmtTime(2 * R / rock)}.` };
+  }
+  const f = b.atmF || 1, H = (BODIES.find((d) => d.id === k)?.atmosphere?.height || 100) * Math.max(0.3, 1 + 0.15 * Math.log10(f));
+  return { layers: [[R + H, SOUND_ATM[k] || 0.3, 'atmosfera']], what: 'atmosferę' };
+}
+// radius of the front after t seconds, walking through the layers
+function soundRadius(p, t) {
+  let r = p.r0, left = t;
+  for (const [to, c] of p.layers) {
+    const need = (to - r) / c;
+    if (left <= need) return { r: r + left * c, done: false, c };
+    left -= need; r = to;
+  }
+  return { r, done: true, c: 0 };
+}
+function soundWave(b) {
+  if (!aliveB(b)) return;
+  const L = soundLayers(b);
+  if (!L.layers) { toast(L.why); return; }
+  if (sounds.length >= 4) removeSound(sounds[0]);
+  const mat = pulseMat(); mat.uniforms.uC.value.setRGB(1, 0.72, 0.38);
+  const mesh = new THREE.Mesh(PULSE_GEO, mat); mesh.frustumCulled = false; mesh.renderOrder = 5; scene.add(mesh);
+  const edgeMat = pulseMat(); edgeMat.uniforms.uC.value.setRGB(0.55, 0.6, 0.7);
+  const edge = new THREE.Mesh(PULSE_GEO, edgeMat); edge.frustumCulled = false; edge.renderOrder = 4; scene.add(edge);
+  const el = document.createElement('div'); el.className = 'pulse-label sound'; $('labels').appendChild(el);
+  sounds.push({ id: b.id, b, t0: simTime, r0: sim.rad[b.index], layers: L.layers, mesh, edge, el, name: b.name, endReal: 0 });
+  const top = L.layers[L.layers.length - 1][0] - sim.rad[b.index];
+  const tAll = L.layers.reduce((s, [to, c], i) => s + (to - (i ? L.layers[i - 1][0] : sim.rad[b.index])) / c, 0);
+  toast(`Fala dźwięku z: ${b.name}. Biegnie przez ${L.what} (${fmtDist(top)}) w ${fmtTime(tAll)}, potem próżnia: tam dźwięk się zatrzymuje. Światło przebyłoby tę drogę w ${top / C_KMS < 1 ? (top / C_KMS * 1000).toFixed(2).replace('.', ',') + ' ms' : fmtTime(top / C_KMS)}.${!paused && tAll / Math.abs(warp) < 4 ? ' Przy obecnym tempie czasu potrwa to chwilę: zwolnij czas (np. 1 min / s), żeby to zobaczyć.' : ''}`);
+}
+function removeSound(p) { for (const m of [p.mesh, p.edge]) { scene.remove(m); m.material.dispose(); } p.el.remove(); sounds.splice(sounds.indexOf(p), 1); }
+function updateSounds() {
+  const now = performance.now();
+  for (const p of [...sounds]) {
+    const t = (simTime - p.t0) / 1000;
+    p.b = sim.bodies.includes(p.b) ? p.b : bodyById(p.id);
+    if (t < 0 || !p.b) { removeSound(p); continue; }
+    const { r, done, c } = soundRadius(p, t), top = p.layers[p.layers.length - 1][0];
+    if (done && !p.endReal) p.endReal = now;
+    const fade = p.endReal ? Math.max(0, 1 - (now - p.endReal) / 5000) : 1;
+    if (p.endReal && fade <= 0) { removeSound(p); continue; }
+    toThree(sub(sim.pos(p.b.index), origin), p.mesh.position); p.edge.position.copy(p.mesh.position);
+    p.mesh.scale.setScalar(r); p.edge.scale.setScalar(top);
+    const camD = camera.position.distanceTo(p.mesh.position);
+    // the wave weakens as it climbs into thinner air
+    const thin = 1 - 0.75 * (r - p.r0) / Math.max(top - p.r0, 1e-9);
+    p.mesh.material.uniforms.uA.value = Math.min(1, Math.max(0.2, 3 * r / Math.max(camD, 1))) * thin * fade;
+    p.edge.material.uniforms.uA.value = 0.12 * fade;
+    _pr.setFromMatrixColumn(camera.matrixWorld, 1);
+    _pv.copy(p.mesh.position).addScaledVector(_pr, r).project(camera);
+    const vis = _pv.z < 1 && Math.abs(_pv.x) < 1.2 && Math.abs(_pv.y) < 1.2;
+    p.el.style.display = vis ? '' : 'none';
+    if (vis) {
+      p.el.style.transform = `translate(${((_pv.x + 1) / 2 * window.innerWidth).toFixed(1)}px, ${((1 - _pv.y) / 2 * window.innerHeight).toFixed(1)}px) translate(-50%, -150%)`;
+      p.el.style.opacity = fade.toFixed(2);
+      if (frame % 6 === 0) p.el.textContent = done ? `dźwięk z ${p.name}: koniec ośrodka na ${fmtDist(top - p.r0)}, dalej próżnia i cisza`
+        : `dźwięk z ${p.name}: ${fmtTime(t)} · ${fmtDist(r - p.r0)} · ${(c * 1000).toFixed(0)} m/s`;
+    }
+  }
+}
+function clearSounds() { while (sounds.length) removeSound(sounds[0]); }
+$('soundBtn').onclick = () => soundWave(focus);
+$('moonsBtn').onclick = () => addMoons(focus);
+$('planetsBtn').onclick = () => addPlanets(focus);
+
+// ---- live camera of the ISS: NASA's "Space Station Views" stream in a floating window that can be dragged and resized
+const ISS_PLAYLIST = 'PL2aBZuCeDwlQMf6xMgQAUAY_nbHAgW5jz'; // nasa.gov/live > Space Station Views
+// Why the old window stayed blank: YouTube's player refuses to run inside a page whose own address is not a web
+// address (our app is solar://app), whatever Referer header is sent (error 153, "player configuration"). In the
+// app the stream now runs in a <webview>, a page of its own with an https referrer; in a browser it stays an iframe.
+// One source: NASA's own 24/7 stream "Live Video from the International Space Station (Official NASA Stream)".
+// Checked 2026-12: NASA has no live ISS video outside YouTube any more (the Ustream/IBM "Live_ISS_Stream" channel is
+// off the air, HDEV ended in 2019, the NASA TV HLS channels were retired with NASA+). The stream's video id changes
+// whenever NASA restarts it, so the app looks it up on NASA's channel each time (main.js iss:resolve) and falls
+// back to the channel's live page.
+const ISS_NASA_LIVE = 'https://www.youtube.com/@NASA/live';
+const ISS_SOURCES = [['NASA: ISS na żywo', 'https://www.youtube.com/embed/live_stream?channel=UCLA_DiR1FfKNvjuUpBHmylQ&autoplay=1&mute=1&rel=0', ISS_NASA_LIVE]];
+let issSrc = 0;
+const camWin = document.createElement('div');
+camWin.id = 'camWin'; camWin.className = 'panel';
+camWin.innerHTML = `<div class="cw-head"><span class="cw-live">NA ŻYWO</span><b>Kamera ISS</b><span class="dim">NASA</span>
+  <button class="icon-btn" data-c="ext" title="Otwórz w przeglądarce">${icon('ext')}</button><button class="icon-btn" data-c="close" title="Zamknij">${icon('close')}</button></div>
+  <div class="cw-video"></div>
+  <div class="cw-src chips"></div>
+  <div class="cw-foot dim">Widok z kamer na zewnątrz stacji. Gdy ISS jest po nocnej stronie Ziemi, obraz jest ciemny; przy braku łączności NASA pokazuje planszę.</div>`;
+document.body.appendChild(camWin);
+camWin.addEventListener('pointerdown', (e) => e.stopPropagation());
+async function loadIssStream() {
+  const v = camWin.querySelector('.cw-video'), url = ISS_SOURCES[issSrc][1];
+  v.innerHTML = '';
+  if (IS_ELECTRON) {
+    let page = ISS_SOURCES[issSrc][2];
+    const tok = (loadIssStream.tok = (loadIssStream.tok || 0) + 1);
+    v.innerHTML = '<div class="cw-err"><span>Szukam transmisji NASA…</span></div>';
+    try { const id = await window.solar.issResolve?.(); if (id) page = 'https://www.youtube.com/watch?v=' + id; } catch { /* channel page then */ }
+    if (tok !== loadIssStream.tok) return;
+    v.innerHTML = '';
+    ISS_SOURCES[issSrc][2] = page;
+    // The desktop app opens the ordinary YouTube page (not the embedded player): embeds refuse to play inside an app
+    // (errors 150/152/153: no web origin, embedding turned off by the channel), the full page always plays.
+    // On a video page everything but the player is hidden, so the window shows just the picture.
+    const w = document.createElement('webview');
+    w.setAttribute('src', page); w.setAttribute('partition', 'persist:isscam'); w.setAttribute('allowpopups', '');
+    w.setAttribute('useragent', navigator.userAgent.replace(/\s(Electron|solar[\w-]*|Solar Sandbox)\/\S+/gi, ''));
+    const PLAYER_CSS = `html.ss-player, html.ss-player body { overflow: hidden !important; background: #000 !important; }
+      html.ss-player #masthead-container, html.ss-player #secondary, html.ss-player #below, html.ss-player #guide, html.ss-player ytd-mini-guide-renderer,
+      html.ss-player tp-yt-app-drawer, html.ss-player ytd-popup-container, html.ss-player #chat, html.ss-player #panels { display: none !important; }
+      html.ss-player #movie_player { position: fixed !important; inset: 0 !important; width: 100vw !important; height: 100vh !important; z-index: 2147483000 !important; }`;
+    const fit = () => {
+      w.executeJavaScript(`(() => { const on = location.hostname.endsWith('youtube.com') && location.pathname === '/watch';
+        document.documentElement.classList.toggle('ss-player', on);
+        if (on) { const v = document.querySelector('video'); if (v) { v.muted = true; v.play().catch(() => {}); } }
+        if (!window.__ssAd) window.__ssAd = setInterval(() => { // an advert that slips through: skip it at once
+          const p = document.getElementById('movie_player');
+          if (!p || !p.classList.contains('ad-showing')) return;
+          document.querySelector('.ytp-ad-skip-button, .ytp-ad-skip-button-modern, .ytp-skip-ad-button')?.click();
+          const av = p.querySelector('video'); if (av && isFinite(av.duration) && av.duration > 0) av.currentTime = av.duration;
+        }, 300);
+        setTimeout(() => window.dispatchEvent(new Event('resize')), 60); return on; })()`).catch(() => {});
+    };
+    w.addEventListener('dom-ready', () => { w.insertCSS(PLAYER_CSS).catch(() => {}); fit(); setTimeout(fit, 1500); setTimeout(fit, 4000); });
+    w.addEventListener('did-navigate-in-page', () => { fit(); setTimeout(fit, 1500); });
+    w.addEventListener('did-fail-load', (e) => { if (e.isMainFrame && e.errorCode !== -3) issStreamError(`Nie udało się wczytać transmisji (${e.errorDescription || e.errorCode}).`); });
+    v.appendChild(w);
+  } else {
+    v.innerHTML = `<iframe src="${url}" allow="autoplay; encrypted-media; picture-in-picture; fullscreen" allowfullscreen referrerpolicy="strict-origin-when-cross-origin" title="ISS na żywo"></iframe>`;
+  }
+  camWin.querySelectorAll('.cw-src button').forEach((b, i) => b.classList.toggle('on', i === issSrc));
+}
+function issStreamError(msg) {
+  const v = camWin.querySelector('.cw-video'), d = document.createElement('div'); d.className = 'cw-err';
+  d.innerHTML = `<b></b><span>Otwórz transmisję w przeglądarce przyciskiem w nagłówku okna.</span>`; d.firstChild.textContent = msg; v.appendChild(d);
+}
+if (ISS_SOURCES.length > 1) ISS_SOURCES.forEach(([name], i) => { const b = document.createElement('button'); b.textContent = name; b.onclick = () => { issSrc = i; loadIssStream(); }; camWin.querySelector('.cw-src').appendChild(b); });
+else camWin.querySelector('.cw-src').remove();
+function openIssCam(fromXY) {
+  if (!camWin.querySelector('.cw-video').firstChild) loadIssStream();
+  camWin.classList.add('show');
+  if (fromXY) { // grow out of the camera on the station
+    const r = camWin.getBoundingClientRect();
+    camWin.style.transformOrigin = `${fromXY[0] - r.left}px ${fromXY[1] - r.top}px`;
+    camWin.classList.remove('pop'); void camWin.offsetWidth; camWin.classList.add('pop');
+  }
+}
+// ---- the trip to the camera: fly to the ISS, show the HD camera on its truss, swing round to it, open the stream
+let issSeq = null;
+function issBody() { return sim.bodies.find((b) => b.def?.probe === 'iss'); }
+function issCamModel(b) {
+  const v = b.vis; if (!v?.mesh) return null;
+  if (v.issCam) return v.issCam;
+  const g = new THREE.Group();
+  const white = new THREE.MeshStandardMaterial({ color: 0xe4e6ea, roughness: 0.45, metalness: 0.25 }), dark = new THREE.MeshStandardMaterial({ color: 0x15171b, roughness: 0.25, metalness: 0.7 });
+  const box = new THREE.Mesh(new THREE.BoxGeometry(1, 0.62, 0.72), white); g.add(box);
+  const hood = new THREE.Mesh(new THREE.CylinderGeometry(0.26, 0.3, 0.42, 32), dark); hood.rotation.z = -Math.PI / 2; hood.position.x = 0.7; g.add(hood);
+  const glass = new THREE.Mesh(new THREE.CircleGeometry(0.2, 32), new THREE.MeshStandardMaterial({ color: 0x1d3f66, roughness: 0.05, metalness: 0.9, emissive: 0x0a1a2c })); glass.rotation.y = Math.PI / 2; glass.position.x = 0.915; g.add(glass);
+  const mount = new THREE.Mesh(new THREE.CylinderGeometry(0.09, 0.12, 0.6, 16), dark); mount.position.y = -0.6; g.add(mount);
+  const base = new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.08, 0.5), white); base.position.y = -0.92; g.add(base);
+  const led = new THREE.Mesh(new THREE.SphereGeometry(0.06, 12, 8), new THREE.MeshBasicMaterial({ color: 0xff2a2a })); led.position.set(0.25, 0.34, 0.24); g.add(led);
+  g.userData.led = led;
+  // on top of the station, a little off centre, lens toward the Earth
+  v.mesh.updateWorldMatrix(true, true);
+  const bb = new THREE.Box3().setFromObject(v.mesh), c = bb.getCenter(new THREE.Vector3()), sz = bb.getSize(new THREE.Vector3());
+  const ws = v.mesh.getWorldScale(new THREE.Vector3()).x || 1;
+  const top = new THREE.Vector3(c.x + sz.x * 0.08, bb.max.y + b.radius * 0.03, c.z + sz.z * 0.05);
+  v.mesh.add(g); g.position.copy(v.mesh.worldToLocal(top)); g.scale.setScalar(b.radius * 0.08 / ws); // a little larger than the real one (~1 m) so it can be seen
+  const earth = bodyById('earth');
+  if (earth) { const d = sub(sim.pos(earth.index), sim.pos(b.index)); const wDir = new THREE.Vector3(d[0], d[2], -d[1]).normalize(); const q = v.mesh.getWorldQuaternion(new THREE.Quaternion()).invert(); g.quaternion.setFromUnitVectors(new THREE.Vector3(1, 0, 0), wDir.applyQuaternion(q)); }
+  v.issCam = g;
+  return g;
+}
+function startIssCam() {
+  const b = issBody(); if (!b) { toast('W symulacji nie ma ISS: przywróć prawdziwy Układ Słoneczny'); return; }
+  if (walk) exitWalk(); if (drive) exitDrive(true); if (free) toggleFree();
+  if (focus !== b) setFocus(b);
+  cam.distT = b.radius * 6;
+  issSeq = { b, phase: 'fly', t: performance.now() };
+}
+const _ic = new THREE.Vector3();
+function updateIssCamSeq() {
+  const b = issBody(), g = b?.vis?.issCam;
+  if (g) g.userData.led.visible = performance.now() % 1000 < 520;
+  if (!issSeq) return;
+  const s = issSeq, now = performance.now();
+  if (!sim.bodies.includes(s.b) || focus !== s.b) { issSeq = null; return; }
+  if (s.phase === 'fly' && ((!transition && Math.abs(cam.dist - cam.distT) < cam.distT * 0.05) || now - s.t > 9000)) {
+    const m = issCamModel(s.b); if (!m) { issSeq = null; openIssCam(); return; }
+    // swing round so that the camera faces us, slightly from above, then close in
+    m.getWorldPosition(_ic).sub(s.b.vis.group.position);
+    const lens = new THREE.Vector3(1, 0, 0).applyQuaternion(m.getWorldQuaternion(new THREE.Quaternion()));
+    const dir = _ic.clone().normalize().multiplyScalar(0.6).add(lens.multiplyScalar(0.8)).add(new THREE.Vector3(0, 0.25, 0)).normalize();
+    const az = Math.atan2(dir.z, dir.x), wrap = (a) => a - 2 * Math.PI * Math.round(a / (2 * Math.PI));
+    cam.azT = cam.az + wrap(az - cam.az); cam.elT = Math.asin(THREE.MathUtils.clamp(dir.y, -0.95, 0.95));
+    cam.distT = s.b.radius * 1.7;
+    toast('Kamera HD na kratownicy ISS: łączę z transmisją NASA');
+    s.phase = 'show'; s.t = now;
+  } else if (s.phase === 'show' && now - s.t > 2600) {
+    const m = s.b.vis?.issCam;
+    let xy = null;
+    if (m) { m.getWorldPosition(_ic).project(camera); xy = [(_ic.x + 1) / 2 * window.innerWidth, (1 - _ic.y) / 2 * window.innerHeight]; }
+    openIssCam(xy);
+    issSeq = null;
+  }
+}
+function closeIssCam() { camWin.classList.remove('show'); camWin.querySelector('.cw-video').innerHTML = ''; } // stop the stream
+camWin.querySelector('[data-c=close]').onclick = closeIssCam;
+camWin.querySelector('[data-c=ext]').onclick = () => window.open(ISS_SOURCES[issSrc][2], '_blank');
+{ // drag by the header
+  const hd = camWin.querySelector('.cw-head');
+  hd.addEventListener('pointerdown', (e) => {
+    if (e.target.closest('button')) return;
+    hd.setPointerCapture(e.pointerId);
+    const z = parseFloat(document.body.style.zoom) || 1, r = camWin.getBoundingClientRect(), ox = e.clientX - r.left, oy = e.clientY - r.top;
+    hd.onpointermove = (ev) => { camWin.style.left = Math.max(0, (ev.clientX - ox) / z) + 'px'; camWin.style.top = Math.max(40, (ev.clientY - oy) / z) + 'px'; camWin.style.right = 'auto'; };
+    hd.onpointerup = () => { hd.onpointermove = hd.onpointerup = null; };
+  });
+}
+$('camBtn').onclick = startIssCam;
+{ const orig = updateInfo; updateInfo = function () { orig(); $('camBtn').style.display = focus?.def?.probe === 'iss' ? '' : 'none'; }; }
+
+// icon tabs: the name also goes into the tooltip (narrow panels show icons only)
+document.querySelectorAll('.itabs button').forEach((b) => { if (!b.title) b.title = b.querySelector('span')?.textContent || ''; });
+// ---- both side panels slide out to their screen edge and back (button on the inner edge, remembered between runs);
+// Settings > Interfejs chooses whether they float with a gap or stick to the screen edges
+function sideToggle(id, side, pref) {
+  const btn = document.createElement('button');
+  btn.id = id + 'Toggle'; btn.className = 'side-toggle ' + side; document.body.appendChild(btn);
+  const st = { hidden: !!loadPref(pref, false) };
+  const place = () => {
+    const el = $(id), z = parseFloat(document.body.style.zoom) || 1;
+    el.style.translate = ''; // measure where the panel stands when shown
+    const r = el.getBoundingClientRect(), W = window.innerWidth / z, bw = btn.offsetWidth || 22;
+    const top = (r.top + r.height / 2) / z - (btn.offsetHeight || 64) / 2;
+    if (side === 'right') {
+      if (st.hidden) { el.style.translate = `${Math.max(0, W - r.left / z + 12).toFixed(0)}px 0`; btn.style.left = (W - bw) + 'px'; }
+      else btn.style.left = (r.left / z - bw) + 'px';
+    } else {
+      if (st.hidden) { el.style.translate = `${(-Math.max(0, r.right / z + 12)).toFixed(0)}px 0`; btn.style.left = '0px'; }
+      else btn.style.left = (r.right / z) + 'px';
+    }
+    btn.style.top = Math.max(50, top).toFixed(0) + 'px';
+  };
+  // follow the panel every frame while it is shown (resizing or moving it used to leave the arrow behind and make it jump);
+  // the slide animation is only on while the panel hides or comes back
+  let last = '';
+  const follow = () => {
+    if (!st.hidden && !btn.classList.contains('anim')) {
+      const r = $(id).getBoundingClientRect(), key = `${r.left}|${r.right}|${r.top}|${r.height}|${document.body.style.zoom}`;
+      if (key !== last) { last = key; place(); }
+    }
+    requestAnimationFrame(follow);
+  };
+  requestAnimationFrame(follow);
+  let animT = 0;
+  const set = (h) => {
+    btn.classList.add('anim'); clearTimeout(animT); animT = setTimeout(() => { btn.classList.remove('anim'); last = ''; }, 320);
+    st.hidden = h; savePref(pref, h);
+    $(id).classList.toggle('hid', h);
+    btn.innerHTML = icon((side === 'right') === h ? 'left' : 'right');
+    btn.title = h ? 'Pokaż panel' : 'Schowaj panel';
+    place();
+  };
+  btn.onclick = () => set(!st.hidden);
+  window.addEventListener('resize', place);
+  set(st.hidden);
+  return { get hidden() { return st.hidden; }, set, place };
+}
+const rightSide = sideToggle('right', 'right', 'solar.rightHidden');
+const leftSide = sideToggle('left', 'left', 'solar.leftHidden');
+const setRightHidden = (h) => rightSide.set(h), setLeftHidden = (h) => leftSide.set(h);
+function applyPanelDock() {
+  document.body.classList.toggle('dock-panels', SET.panelDock === 'dock');
+  document.querySelectorAll('#setPanelDock button').forEach((b) => b.classList.toggle('active', b.dataset.v === (SET.panelDock || 'float')));
+  requestAnimationFrame(() => { try { rightSide.place(); leftSide.place(); } catch { /* panels not built yet */ } });
+}
+document.querySelectorAll('#setPanelDock button').forEach((b) => { b.onclick = () => { SET.panelDock = b.dataset.v; commit(); }; });
+applyPanelDock();
 
 // scenarios
 const api = {
@@ -1699,7 +2755,7 @@ $('myScenFile').onchange = async (e) => {
 renderMyScen();
 
 // view options
-const OPT = { optTiles: 'tiles', optBelt: 'belt', optKuiper: 'kuiper', optSmallOrbits: 'smallOrbits', optProbePaths: 'probePaths', optOrbits: 'orbits', optTrails: 'trails', optLabels: 'labels', optGrid: 'grid', optColl: 'collisions', optTidal: 'tidal', optBloom: 'bloom', optFlare: 'flare', optAtmo: 'atmo', optShadows: 'shadows', optPredict: 'predict', optHZ: 'hz', optHill: 'hill', optVectors: 'vectors', optRuler: 'ruler' };
+const OPT = { optTiles: 'tiles', optBelt: 'belt', optKuiper: 'kuiper', optOort: 'oort', optSmallOrbits: 'smallOrbits', optProbePaths: 'probePaths', optOrbits: 'orbits', optTrails: 'trails', optLabels: 'labels', optGrid: 'grid', optColl: 'collisions', optTidal: 'tidal', optBloom: 'bloom', optFlare: 'flare', optAtmo: 'atmo', optShadows: 'shadows', optPredict: 'predict', optHZ: 'hz', optHill: 'hill', optVectors: 'vectors', optRuler: 'ruler' };
 for (const [id, key] of Object.entries(OPT)) $(id).onchange = (e) => { S[key] = e.target.checked; applyOpts(); };
 function applyOpts() {
   saveView();
@@ -1759,11 +2815,27 @@ function warpPresets() { const a = Array.isArray(SET.warpPresets) ? SET.warpPres
 function buildWarpChips() {
   const box = $('warpChips'); box.innerHTML = '';
   for (const w of warpPresets()) { const b = document.createElement('button'); b.textContent = fmtPreset(w); b.dataset.w = w; b.title = fmtRate(w); b.onclick = () => setWarp(w); box.appendChild(b); }
-  const ed = document.createElement('button'); ed.className = 'chip-edit'; ed.title = 'Własne przyciski prędkości (Ustawienia)'; ed.innerHTML = icon('edit');
-  ed.onclick = () => { openSettings(); $('setWarpSection').scrollIntoView({ block: 'start' }); $('setWarpNum').focus(); };
-  box.appendChild(ed);
   setWarp(warp);
+  fitWarpChips();
 }
+// only as many speed buttons as fit in one row: drop the one whose neighbours are closest (on a log scale) until the
+// row fits, so the shown ones stay evenly spread from the slowest to the fastest; the rest stay on the slider
+function fitWarpChips() {
+  const box = $('warpChips'), bs = [...box.querySelectorAll('button[data-w]')];
+  if (!box.clientWidth) return;
+  box.classList.add('measure'); bs.forEach((b) => { b.hidden = false; });
+  let shown = bs.slice();
+  while (shown.length > 3 && box.scrollWidth > box.clientWidth + 1) {
+    let best = 1, bestGap = Infinity;
+    for (let i = 1; i < shown.length - 1; i++) {
+      const g = Math.log(+shown[i + 1].dataset.w / +shown[i - 1].dataset.w);
+      if (g < bestGap) { bestGap = g; best = i; }
+    }
+    shown[best].hidden = true; shown.splice(best, 1);
+  }
+  box.classList.remove('measure');
+}
+new ResizeObserver(() => fitWarpChips()).observe($('warpChips'));
 buildWarpChips();
 $('warpChips').addEventListener('wheel', (e) => { if (e.currentTarget.scrollWidth > e.currentTarget.clientWidth) { e.preventDefault(); e.currentTarget.scrollLeft += e.deltaY || e.deltaX; } }, { passive: false });
 $('warpSlider').oninput = (e) => setWarp(WARP_MIN * Math.pow(WARP_MAX / WARP_MIN, e.target.value / 1000));
@@ -1823,7 +2895,7 @@ $('nowBtn').onclick = nowReset;
     $('calH').value = pad(pick.getHours()); $('calM').value = pad(pick.getMinutes());
   }
   function open() {
-    pick = new Date(simTime); view = new Date(pick.getFullYear(), pick.getMonth(), 1);
+    pick = new Date(DATE_OK(simTime) ? simTime : Date.now()); view = new Date(pick.getFullYear(), pick.getMonth(), 1);
     const r = $('dateBtn').getBoundingClientRect(), pop = $('calPop');
     pop.classList.add('show'); draw();
     pop.style.left = Math.min(innerWidth - pop.offsetWidth - 8, r.right - pop.offsetWidth) + 'px';
@@ -1868,6 +2940,7 @@ document.querySelectorAll('[data-act]').forEach((b) => { b.onclick = () => {
   else if (a === 'lock') { const l = layout.toggleLock(); syncLockBtn(); toast(l ? 'Układ paneli zablokowany' : 'Panele można przesuwać (uchwyt u góry) i zmieniać ich rozmiar (krawędzie)'); }
   else if (a === 'layout') toggleLayoutEdit();
   else if (a === 'real') realReset();
+  else if (a === 'const') { SET.constLines = !SET.constLines; commit(); syncSkySettings(); toast(`Gwiazdozbiory: ${SET.constLines ? 'włączone' : 'wyłączone'}`); }
   else if (a === 'walk') { if (walk) exitWalk(); if (drive) exitDrive(true); else enterWalkPicker(); }
   else if (a === 'full') { if (document.fullscreenElement) document.exitFullscreen(); else document.documentElement.requestFullscreen(); }
 }; });
@@ -1878,7 +2951,7 @@ function download(blob, name) {
   setTimeout(() => URL.revokeObjectURL(a.href), 5000);
 }
 function saveFile() {
-  const d = new Date(simTime).toISOString().slice(0, 10);
+  const d = DATE_OK(simTime) ? new Date(simTime).toISOString().slice(0, 10) : 'daleka-przyszlosc';
   download(new Blob([JSON.stringify(serialize())], { type: 'application/json' }), `solar-sandbox-${d}.json`);
   toast('Zapisano symulację');
 }
@@ -1955,7 +3028,7 @@ function srcLum(b) {
   if (b.star) return (sim.rad[i] / 695700) ** 2 * ((b.def.teff || 5772) / 5772) ** 4;
   if (b.blackHole) {
     const m = sim.gm[i] / M_SUN_GM;
-    return L_EDD * m * ((b.def.agn ?? (b.def.fx === 'quasar' ? 0.3 : 1e-6)) + Math.min(4, b._flare || 0) * 0.5);
+    return L_EDD * m * ((b.def.agn ?? (b.def.fx === 'quasar' ? 0.3 : 1e-9)) + Math.min(4, b._flare || 0) * 0.5);
   }
   return 0;
 }
@@ -2113,13 +3186,16 @@ function updateVisuals(frame, dtReal, tSec) {
     // decades to centuries. The displayed value eases in, so nothing pops on or off in a single frame.
     if (b.heat0 != null) b.heat = b.heat0 * Math.exp(-Math.abs(simTime - b.heatT0) / 1000 / (b.heatTau || 3e4));
     else b.heat = (b.heat || 0) * Math.exp(-dtReal / 25);
+    if (b.heatHold) b.heat = Math.max(b.heat, b.heatHold); // temperature set in the editor: stays hot
     b.heatShow = (b.heatShow || 0) + (b.heat - (b.heatShow || 0)) * (1 - Math.exp(-dtReal / (b.heat > (b.heatShow || 0) ? 0.5 : 0.2)));
     if (b.rShow == null) b.rShow = sim.rad[i];
     b.rShow += (sim.rad[i] - b.rShow) * (1 - Math.exp(-dtReal / 0.8)); // radius grows smoothly after a merger
 
     let P, PM;
-    if (b.def.W0 !== undefined && frames[b.def.id]) ({ P, PM } = rotationAt(b.def, frames[b.def.id], days));
-    else if (b.def.locked && b.primary && sim.bodies.includes(b.primary)) {
+    const lockNow = b.lockRot || (b.def.locked && !b.spin && b.lockRot !== false);
+    if (b.spin && !b.lockRot) ({ P, PM } = spinOrient(b, simTime)); // edited in the rotation editor
+    else if (b.def.W0 !== undefined && frames[b.def.id] && !b.lockRot) ({ P, PM } = rotationAt(b.def, frames[b.def.id], days));
+    else if (lockNow && b.primary && sim.bodies.includes(b.primary)) {
       const j = b.primary.index;
       const rr = sub(sim.pos(j), sim.pos(i)), vv = sub(sim.vel(i), sim.vel(j));
       P = norm(cross(scale(rr, -1), vv));
@@ -2128,6 +3204,7 @@ function updateVisuals(frame, dtReal, tSec) {
       const ang = (days * 2 * Math.PI) % (2 * Math.PI);
       P = [0, 0, 1]; PM = [Math.cos(ang), Math.sin(ang), 0];
     }
+    b._P = P; b._PM = PM;
     toThree(PM, _a); toThree(P, _b); _c.crossVectors(_a, _b);
     _m.makeBasis(_a, _b, _c); v.mesh.quaternion.setFromRotationMatrix(_m);
     if (b.def.spinH) { // interstellar objects: ʻOumuamua tumbles end over end (8.67 h) while its spin axis precesses (54.5 h)
@@ -2202,7 +3279,11 @@ function updateVisuals(frame, dtReal, tSec) {
       v.sunVis = sv;
       v.glow.material.opacity = (0.04 + 0.96 * sv * sv) * v.glowFar;
     } else if (b.blackHole) {
-      if (v.disk) v.disk.material.uniforms.uTime.value = tSec;
+      if (v.disk) { // the disk glows only while matter falls in: a quiet, isolated hole is black (only lensing shows)
+        const ed = (b.def.agn ?? (b.def.fx === 'quasar' ? 0.3 : 0)) + Math.min(4, b._flare || 0) * 0.5;
+        const act = ed > 0 ? THREE.MathUtils.clamp((Math.log10(ed) + 5) / 3, 0, 1) : 0;
+        v.disk.material.uniforms.uTime.value = tSec; v.disk.material.uniforms.uAct.value = act; v.disk.visible = act > 0.003;
+      }
       if (b._flare || v.flare) { // accretion flare of a tidal disruption event: hot inner flow, super-Eddington
         if (!v.flare) { v.flare = new THREE.Sprite(new THREE.SpriteMaterial({ map: glowTexture(), color: new THREE.Color(3.2, 2.6, 2.2), blending: THREE.AdditiveBlending, transparent: true, depthWrite: false })); v.group.add(v.flare); }
         const fl = b._flare || 0, s = Math.max((b.capR || R * 50) * (1.2 + 0.6 * Math.min(1, fl)), camDistB * 0.015 * Math.min(1, fl * 3));
@@ -2365,8 +3446,91 @@ function updateVisuals(frame, dtReal, tSec) {
   const sb = +$('starBright').value * (1 - 0.97 * day) * (1 - 0.6 * glare) * cosmosSky;
   if (stars) stars.material.uniforms.uBright.value = sb;
   sky.material.color.setScalar(0.34 * sb);
+  updateSky(sb, (1 - 0.97 * day) * (1 - 0.6 * glare) * cosmosSky, W, H);
   lensPass.enabled = n > 0 || frame < 3; // first frames compile the lensing shader up front
   updateFlare(dtReal);
+}
+
+// ---------------------------------------------------------------- night sky: constellations and planets as points
+// constellation vertices are field stars: give each the velocity of its star so the figures change over the ages
+function starVelToConstellations() {
+  if (!stars || !constel?.lines) return;
+  const P = stars.geometry.attributes.position.array, V = stars.geometry.attributes.vel.array, key = (x, y, z) => `${Math.round(x * 2000)},${Math.round(y * 2000)},${Math.round(z * 2000)}`;
+  const map = new Map();
+  for (let i = 0; i < P.length; i += 3) map.set(key(P[i], P[i + 1], P[i + 2]), i);
+  const g = constel.lines.geometry, CP = g.attributes.position.array, out = new Float32Array(CP.length);
+  let hit = 0;
+  for (let i = 0; i < CP.length; i += 3) {
+    let j = map.get(key(CP[i], CP[i + 1], CP[i + 2]));
+    if (j === undefined) { // nearest field star by direction (the figures were matched to HYG stars, rounding may differ)
+      let bd = 2e-6;
+      for (let k = 0; k < P.length; k += 3) { const d = 1 - (P[k] * CP[i] + P[k + 1] * CP[i + 1] + P[k + 2] * CP[i + 2]); if (d < bd) { bd = d; j = k; } }
+    }
+    if (j !== undefined) { out[i] = V[j]; out[i + 1] = V[j + 1]; out[i + 2] = V[j + 2]; hit++; }
+  }
+  g.setAttribute('vel', new THREE.BufferAttribute(out, 3));
+  constel.velHits = hit;
+}
+const _sk = new THREE.Vector3(), _sk2 = new THREE.Vector3(), _sk3 = new THREE.Vector3(), _zeroV = new THREE.Vector3();
+function updateSky(sb, skyFade, W, H) {
+  const obs = stars ? stars.material.uniforms.uObs.value : _zeroV;
+  // constellations
+  const on = !!SET.constLines;
+  constel.lines.visible = on;
+  const cu = constel.lines.material.uniforms;
+  cu.uObs.value.copy(obs);
+  if (stars) cu.uYr.value = stars.material.uniforms.uYr.value;
+  cu.uOpacity.value = (SET.constOpacity ?? 0.55) * skyFade;
+  // names: hidden behind the ground you stand on and behind any planet that fills a good part of the view
+  const blockers = [];
+  for (const b of sim.bodies) if (b.vis && !b.vis.probe && !b.hidden && b.vis.group.visible && (b.screenR || 0) > 20) blockers.push([_sk3.copy(b.vis.group.position).sub(camera.position).clone(), (b.rShow ?? sim.rad[b.index]) * 1.002]);
+  const hidden = blockers.length ? (dir) => blockers.some(([c, R]) => { const t = c.dot(dir); return t > 0 && c.lengthSq() - t * t < R * R; }) || false : null;
+  placeConstellationLabels(constel, skyCam, obs, W, H, on && SET.constNames ? Math.min(1, skyFade * 1.2) : 0, hidden);
+  // planets, moons and small bodies as points of light at their apparent magnitude
+  const A = skyPts.geometry.attributes, max = skyPts.userData.max;
+  let n = 0;
+  if (SET.skyPlanets) for (const b of sim.bodies) {
+    const v = b.vis;
+    if (!v || b.star || b.blackHole || v.probe || b.hidden || !v.group.visible || n >= max) continue;
+    const sR = b.screenR || 0;
+    if (sR > 3) continue; // a real disc: the mesh draws it
+    const i = b.index, R = sim.rad[i];
+    if ((visFrame + i) % 120 === 0 || !b._skyStar || !b._skyStar.vis || !sim.bodies.includes(b._skyStar)) b._skyStar = brightestStarFor(i);
+    const st = b._skyStar;
+    if (!st || !st.vis) continue;
+    _sk.copy(v.group.position).sub(camera.position);
+    const d = _sk.length();
+    if (!(d > R * 1.01)) continue;
+    _sk.divideScalar(d);
+    _sk2.copy(st.vis.group.position).sub(v.group.position);
+    const r = _sk2.length();
+    const alpha = Math.acos(THREE.MathUtils.clamp(-_sk2.dot(_sk) / r, -1, 1)); // star - body - observer
+    const p = b.def.albedo ?? ALBEDO[b.def.id] ?? (b.def.type === 'comet' ? 0.04 : 0.3);
+    const F = p * (R / d) ** 2 * srcLum(st) / (r / AU) ** 2 * lambert(alpha);
+    if (!(F > 0)) continue;
+    // blend into the mesh as the disc grows past a pixel or two
+    const m = -26.74 - 2.5 * Math.log10(F) - 2.5 * Math.log10(Math.max(1e-4, 1 - THREE.MathUtils.smoothstep(sR, 1.2, 3)));
+    if (!(m < 12)) continue;
+    A.position.setXYZ(n, _sk.x, _sk.y, _sk.z);
+    _skc.set(b.color || '#ffffff').lerp(_skw, 0.45);
+    A.color.setXYZ(n, _skc.r, _skc.g, _skc.b);
+    A.mag.setX(n, m);
+    skyIds[n] = b.id;
+    n++;
+  }
+  skyPts.geometry.setDrawRange(0, n);
+  if (n) { A.position.needsUpdate = A.color.needsUpdate = A.mag.needsUpdate = true; }
+  skyPts.material.uniforms.uBright.value = sb;
+}
+const _skc = new THREE.Color(), _skw = new THREE.Color(1, 1, 1), skyIds = [];
+// test hook: the sky points drawn last frame with their magnitude and screen position
+function skyDebug() {
+  const A = skyPts.geometry.attributes, out = [];
+  for (let k = 0; k < skyPts.geometry.drawRange.count; k++) {
+    const q = new THREE.Vector3(A.position.getX(k), A.position.getY(k), A.position.getZ(k)).multiplyScalar(50).project(skyCam);
+    out.push({ id: skyIds[k], m: +A.mag.getX(k).toFixed(2), x: Math.round((q.x + 1) / 2 * innerWidth), y: Math.round((1 - q.y) / 2 * innerHeight), front: q.z < 1 });
+  }
+  return out;
 }
 
 const _d = new THREE.Vector3(), _e = new THREE.Vector3();
@@ -2672,10 +3836,11 @@ function syncFastMode() {
   if (!want) { if (fastOn) { sim.setKepler([]); fastOn = false; fastUltra = false; } return; }
   if (fastOn && ultra === fastUltra && frame - fastFrame < 30 && sim.n === fastN) return;
   computePrimaries();
-  const pairs = [], n = sim.n, gm = sim.gm;
+  const pairs = [], n = sim.n, gm = sim.gm, intr = fastIntruders();
   for (const b of sim.bodies) {
     const p = b.primary;
     if (!p || b.track || p.track || b.star || !sim.bodies.includes(p)) continue;
+    if (intr.length && perturbedBy(b, p, intr)) continue; // a black hole or star passing by: integrate it for real
     const i = b.index, j = p.index, mu = gm[i] + gm[j];
     // around the central star only small bodies (asteroids, comets, dwarf planets: they barely pull on anything) ride on
     // Kepler orbits; the planets stay N-body, except in the fastest mode when nothing but their star pulls on them much
@@ -2700,6 +3865,33 @@ function syncFastMode() {
   sim.setKepler(pairs); fastOn = true; fastUltra = ultra; fastFrame = frame; fastN = sim.n;
 }
 
+// Intruders that can upset Kepler orbits in fast mode: black holes, stars that are not part of a catalog system, and heavy or
+// unbound bodies that came from outside (a rogue planet). Each comes with how far it can move before the next re-check.
+function fastIntruders() {
+  const root = sim.bodies.find((b) => !b.primary && !b.track);
+  if (!root) return [];
+  const R = root.index, GR = sim.gm[R], out = [];
+  const horizon = (jumpGoal ? Math.min(jumpGoal.remaining, 86400 * 30) : Math.abs(warp) * 0.6); // sim seconds until the next re-check
+  for (const k of sim.bodies) {
+    const i = k.index;
+    if (k === root || k.track || sim.ghost[i] || k.def?.sysId) continue;
+    const gm = sim.gm[i], r = sub(sim.pos(i), sim.pos(R)), v = sub(sim.vel(i), sim.vel(R));
+    const unbound = dot(v, v) / 2 - (GR + gm) / len(r) >= 0;
+    if (k.blackHole || k.star || gm > 0.01 * GR || (unbound && gm > 1e-7 * GR)) out.push({ k, i, gm, reach: len(v) * horizon });
+  }
+  return out;
+}
+// tide of the intruders on b's orbit around p, relative to p's own pull, with each intruder moved as close as it can get
+function perturbedBy(b, p, intr) {
+  const i = b.index, j = p.index, r = sub(sim.pos(i), sim.pos(j)), R = len(r), own = sim.gm[j] / (R * R);
+  for (const q of intr) {
+    if (q.i === i || q.i === j) continue;
+    const d = Math.max(len(sub(sim.pos(q.i), sim.pos(j))) - q.reach, R * 1.5);
+    if (q.gm * ((1 / (d - R) ** 2) - 1 / (d * d)) > 1e-4 * own) return true;
+  }
+  return false;
+}
+
 // ================================================================ main loop
 let last = performance.now(), frame = 0, rateAvg = 0, surfUpFrame = -1;
 // CPU time per frame given to physics; shrinks when frames get slow so the view stays smooth at high time warp
@@ -2711,6 +3903,7 @@ function loop(now) {
   if (fms > 21) physBudget = Math.max(3, physBudget * 0.85); else if (fms < 18) physBudget = Math.min(12, physBudget + 0.25);
   let advanced = 0;
   try {
+    const swPre = swarmPre();
     if (jumpGoal) {
       syncFastMode();
       const did = sim.advance(jumpGoal.sign * Math.min(jumpGoal.remaining, timeRoom(jumpGoal.sign)), 45);
@@ -2726,6 +3919,7 @@ function loop(now) {
       debris.advance(sim, advanced);
       simTime += advanced * 1000;
     }
+    swarmPost(swPre);
     feedCaptured(advanced);
     updateProbes();
     applyObjDrag();
@@ -2746,7 +3940,7 @@ function loop(now) {
       updateBelts();
       updateGrid();
       drawDebris();
-      updateFlashes(dtReal); updateFx(dtReal);
+      updateFlashes(dtReal); updateFx(dtReal); updatePulses(); updateSounds(); updateIssCamSeq();
       updateSelectionUI();
       updateTools(dtReal);
     }
@@ -2759,9 +3953,14 @@ function loop(now) {
     recordHistory(now);
     if (frame % 5 === 0 && focus) {
       const d = new Date(simTime);
-      $('date').textContent = isNaN(d) ? '—' : fmtDay(d);
-      if (!isNaN(d)) $('dateBtnText').textContent = fmtDayShort(d);
-      $('time').textContent = isNaN(d) ? '' : d.toLocaleTimeString('pl-PL') + ' czasu lokalnego';
+      if (!DATE_OK(simTime)) {
+        $('date').textContent = fmtYearFar(simTime); $('dateBtnText').textContent = fmtYearFar(simTime);
+        const age = cosmicTime.age; $('time').textContent = age > 0 ? `Wszechświat ma ${(age / 1e9).toLocaleString('pl-PL', { maximumFractionDigits: 3 })} mld lat` : 'przed Wielkim Wybuchem';
+      } else {
+        $('date').textContent = isNaN(d) ? '—' : fmtDay(d);
+        if (!isNaN(d)) $('dateBtnText').textContent = fmtDayShort(d);
+        $('time').textContent = isNaN(d) ? '' : d.toLocaleTimeString('pl-PL') + ' czasu lokalnego';
+      }
       if (!jumpGoal) showRate();
       updateInfo();
     }
@@ -2777,7 +3976,7 @@ applyOpts();
 updateUndoButtons();
 initHD();
 $('driveBtn').onclick = () => { if (focus?.def?.probe) enterDrive(focus.def.probe); };
-window.__solar = { get simTime() { return simTime; }, get rateAvg() { return rateAvg; }, get fastOn() { return fastOn; }, renderer, get drive() { return drive; }, enterDrive: (...a) => enterDrive(...a), exitDrive: () => exitDrive(false), enterWalk: (la, lo, id) => enterWalk(la, lo, '', bodyById(id)), latLonAt: (x, y, id) => latLonAt(x, y, bodyById(id)), get terrQ() { return terrQ; }, camPos: () => camera.position.toArray(), get terrains() { return terrains; }, focusNow: (id, d) => { const b = sim.bodies.find((x) => x.id === id); focus = b; transition = null; cam.dist = cam.distT = d || b.radius * 4; buildInfo(); }, sim, scene, get focus() { return focus; }, setFocus, cam, setWarp, togglePause, resetToDate, S, api, undo, redo, debris, composer, jump, get selection() { return selection; }, get pred() { return predShown; }, trip: { start: (id) => startTrip(id), get state() { return trip; }, lock: (id) => lockOn(id), scale: (i) => zoomToScale(i), get cosmos() { return cosmos; }, materialize: (id) => materialize(tripFind(id)) }, spawnCatalog: (id, rel) => { const b = spawnPreset(CATALOG.find((c) => c.id === id), rel || [0, 0, 0], [0, 0, 0]); afterStructureChange(); return b.id; }, get free() { return free; }, get walk() { return walk; }, walkSet: (o) => { if (walk) Object.assign(walk, o); }, get ground() { return ground; }, shipView: (x, y, z, rx, ry) => { shipGroup.position.set(x, y, z); if (free?.ship) { free.ship.fixView = [x, y, z, rx, ry]; } } };
+window.__solar = { get sounds() { return sounds; }, get pulses() { return pulses; }, skyDebug: () => skyDebug(), get SET() { return SET; }, commitSettings: () => { commit(); }, get simTime() { return simTime; }, get rateAvg() { return rateAvg; }, get fastOn() { return fastOn; }, renderer, get belts() { return belts; }, advanceRaw: (sec, chunk = 86400) => { let left = sec; while (left > 0) { const pre = swarmPre(); const d = sim.advance(Math.min(chunk, left), 1e9); debris.advance(sim, d); simTime += d * 1000; left -= d; processEvents(); swarmPost(pre); } }, spawnPresetAt: (id, rel, vel, refId) => { const b = spawnPreset(PRESETS.find((p) => p.id === id), rel, vel, bodyById(refId || 'sun')); afterStructureChange(); return b.id; }, get drive() { return drive; }, enterDrive: (...a) => enterDrive(...a), exitDrive: () => exitDrive(false), enterWalk: (la, lo, id) => enterWalk(la, lo, '', bodyById(id)), latLonAt: (x, y, id) => latLonAt(x, y, bodyById(id)), get terrQ() { return terrQ; }, camPos: () => camera.position.toArray(), get terrains() { return terrains; }, focusNow: (id, d) => { const b = sim.bodies.find((x) => x.id === id); focus = b; transition = null; cam.dist = cam.distT = d || b.radius * 4; buildInfo(); }, sim, scene, get focus() { return focus; }, setFocus, cam, setWarp, togglePause, resetToDate, S, api, undo, redo, debris, composer, jump, get selection() { return selection; }, get pred() { return predShown; }, trip: { start: (id) => startTrip(id), get state() { return trip; }, lock: (id) => lockOn(id), scale: (i) => zoomToScale(i), get cosmos() { return cosmos; }, materialize: (id) => materialize(tripFind(id)), view: (id, k = 3, dir = [0.5, 0.3, 0.81]) => { const t = tripFind(id); if (!free) enterFree(); const p = tripPos(t), d = norm(dir); free.rel = sub(add(p, scale(d, t.size * k)), sim.pos(focus.index)); lockOn(id); } }, spawnCatalog: (id, rel) => { const b = spawnPreset(CATALOG.find((c) => c.id === id), rel || [0, 0, 0], [0, 0, 0]); afterStructureChange(); return b.id; }, get free() { return free; }, get walk() { return walk; }, walkSet: (o) => { if (walk) Object.assign(walk, o); }, get ground() { return ground; }, shipView: (x, y, z, rx, ry, rz) => { shipGroup.position.set(x, y, z); if (free?.ship) { free.ship.fixView = x == null ? null : [x, y, z, rx, ry, rz]; } }, get ship() { return free?.ship; }, get shipModel() { return shipModel; } };
 // pre-compile the shaders used by collision fragments and flashes so the first impact does not hitch
 try {
   const warm = buildVisual({ id: 'frag_warm', gen: 1, radius: 1, color: '#c98a5a', GM: 1, def: { type: 'custom', procedural: { base: '#6b4a34', light: '#d8a070', dark: '#2a1a12', craters: 0.4 } } }, quality);
@@ -2860,7 +4059,7 @@ function placeFromCatalog(item, system) {
   }
   function render() {
     const q = $('catSearch').value.trim().toLowerCase();
-    const items = CATALOG.filter((c) => (filter === 'all' || c.cat === filter) && (!q || c.name.toLowerCase().includes(q) || (c.host || '').includes(q)));
+    const items = CATALOG.filter((c) => (filter === 'all' ? c.cat !== 'near' : c.cat === filter) && (!q || c.name.toLowerCase().includes(q) || (c.host || '').includes(q)));
     list.innerHTML = '';
     items.slice(0, 400).forEach((c) => list.appendChild(row(c)));
     if (!items.length) list.innerHTML = '<p class="hint">Brak wyników.</p>';
@@ -2919,26 +4118,115 @@ $('stLabel').onchange = (e) => { styleOf(focus).label = e.target.checked; };
 // ---------------------------------------------------------------- global settings
 function applySettings() {
   camera.fov = SET.fov; camera.updateProjectionMatrix();
-  document.documentElement.style.setProperty('--accent', SET.accent);
-  const r = parseInt(SET.accent.slice(1, 3), 16), g = parseInt(SET.accent.slice(3, 5), 16), b = parseInt(SET.accent.slice(5, 7), 16);
-  document.documentElement.style.setProperty('--accent-2', `rgba(${r},${g},${b},0.16)`);
-  document.documentElement.style.setProperty('--accent-rgb', `${r},${g},${b}`);
   document.documentElement.style.setProperty('--label-size', SET.labelSize + 'px');
+  applyTheme();
   document.body.style.zoom = SET.uiScale;
+  if (typeof applyPanelDock === 'function' && $('setPanelDock')) applyPanelDock();
+  try { markThemePresets(); } catch { /* not built yet */ }
   const t = (id, v) => { $(id).textContent = v; };
   t('setTrailVal', SET.trailLen); t('setOrbitVal', Math.round(SET.orbitOpacity * 100) + '%'); t('setLabelVal', SET.labelSize + ' px');
   t('setUiVal', Math.round(SET.uiScale * 100) + '%'); t('setFovVal', SET.fov + '°'); t('setSensVal', SET.mouseSens.toFixed(1).replace('.', ',') + '×'); t('setZoomVal', (SET.zoomSens ?? 1).toFixed(1).replace('.', ',') + '×');
+  t('setConstOpVal', Math.round((SET.constOpacity ?? 0.55) * 100) + '%');
   document.querySelectorAll('#setLineMode button').forEach((b) => b.classList.toggle('active', b.dataset.v === SET.lineMode));
   if (!document.querySelector('#settingsOverlay .color-btn.open')) {
     colorButton($('setLineColor'), SET.lineColor, (c) => { SET.lineColor = c; SET.lineMode = 'single'; commit(); });
-    colorButton($('setAccent'), SET.accent, (c) => { SET.accent = c; commit(); });
   }
+  for (const [, k, , kind] of THEME_ROWS) if (kind !== 'c') { const el = $('thv_' + k); if (el) el.textContent = kind === 'px' ? SET.theme[k] + ' px' : Math.round(SET.theme[k] * 100) + '%'; }
 }
 function commit() { saveSettings(); applySettings(); }
+const rgba = (hex, a) => { const h = (hex || '#000000').replace('#', ''); const n = parseInt(h.length === 3 ? h.replace(/./g, '$&$&') : h.slice(0, 6), 16); return `rgba(${n >> 16 & 255}, ${n >> 8 & 255}, ${n & 255}, ${+a.toFixed(3)})`; };
+function applyTheme() {
+  const T = SET.theme, st = document.documentElement.style, set = (k, v) => st.setProperty(k, v);
+  set('--bg', rgba(T.bg, T.bgA)); set('--bg-solid', T.bg); set('--panel-blur', T.blur + 'px');
+  set('--line', rgba(T.line, T.lineA)); set('--line-2', rgba(T.line, Math.min(1, T.lineA * 1.85)));
+  set('--text', T.text); set('--dim', T.dim);
+  set('--bg-2', rgba(T.btn, T.btnA)); set('--bg-3', rgba(T.btn, Math.min(1, T.btnA * 1.9)));
+  set('--field', rgba(T.field, T.fieldA));
+  set('--radius', T.rad + 'px'); set('--r-md', Math.round(T.rad * 0.67) + 'px'); set('--r-sm', Math.round(T.rad * 0.5) + 'px');
+  const rgb = (hex) => rgba(hex, 1).slice(5, -4); // "r, g, b"
+  set('--accent', T.hl); set('--accent-2', rgba(T.btnHover, 0.16)); set('--accent-rgb', rgb(T.rangeFill));
+  set('--shadow-a', T.shadowA); set('--title-bg', rgba(T.titleBg, T.titleA)); set('--head', T.head);
+  set('--btn-line', rgba(T.btnLine, T.btnLineA)); set('--btn-text', T.btnText); set('--btn-hover', rgba(T.btnHover, 0.16));
+  set('--btn-on', rgba(T.btnOn, 0.2)); set('--btn-on-line', rgba(T.btnOn, 0.75)); set('--btn-on-text', T.btnOnText);
+  set('--primary-rgb', rgb(T.primary)); set('--danger', T.danger); set('--danger-rgb', rgb(T.danger));
+  set('--field-line', rgba(T.fieldLine, T.fieldLineA)); set('--field-text', T.fieldText); set('--focus', T.focus);
+  set('--range-rgb', rgb(T.rangeFill)); set('--range-thumb', T.rangeThumb); set('--switch-rgb', rgb(T.switchOn));
+  set('--tab-on', T.tabOn); set('--tab-on-2', rgba(T.tabOn, 0.16)); set('--tab-text', T.tabText); set('--sel', rgba(T.sel, 0.18)); set('--sel-line', rgba(T.sel, 0.7));
+  set('--play-rgb', rgb(T.play)); set('--lbl', T.lbl); set('--lbl-focus', T.lblFocus); set('--tip-bg', rgba(T.tipBg, 0.96)); set('--tip-text', T.tipText);
+}
+// rows of the colour page, built once from THEME_ROWS
+function buildThemeRows() {
+  const box = $('themeRows'); box.innerHTML = '';
+  let g = null;
+  for (const [grp, k, label, kind, min, max, step] of THEME_ROWS) {
+    if (grp !== g) { g = grp; const h = document.createElement('h4'); h.textContent = grp; box.appendChild(h); }
+    const row = document.createElement('div'); row.className = 'srow';
+    if (kind === 'c') {
+      row.innerHTML = `<span></span><div></div>`; row.firstChild.textContent = label;
+      colorButton(row.lastChild, SET.theme[k], (c) => { SET.theme[k] = c || THEME_DEFAULT[k]; commit(); });
+    } else {
+      row.innerHTML = `<span></span><input type="range" min="${min}" max="${max}" step="${step}">`;
+      row.firstChild.textContent = label + ' '; const b = document.createElement('b'); b.id = 'thv_' + k; row.firstChild.appendChild(b);
+      const inp = row.lastChild; inp.id = 'thr_' + k; inp.value = SET.theme[k];
+      inp.oninput = () => { SET.theme[k] = +inp.value; commit(); };
+    }
+    box.appendChild(row);
+  }
+}
+// settings tabs
+function setTab(name) {
+  document.querySelectorAll('#setTabs button').forEach((b) => b.classList.toggle('active', b.dataset.st === name));
+  document.querySelectorAll('.settings-body section[data-st]').forEach((x) => { x.style.display = x.dataset.st === name ? '' : 'none'; });
+  $('setReset').textContent = 'Przywróć domyślne: ' + document.querySelector(`#setTabs [data-st=${name}]`).textContent.toLowerCase();
+  $('setReset').dataset.st = name;
+}
+document.querySelectorAll('#setTabs button').forEach((b) => { b.onclick = () => setTab(b.dataset.st); });
+setTab('view');
+function syncThemeSliders() { buildThemeRows(); applySettings(); }
+// built-in themes, then the viewer's own (saved in SET.myThemes); the theme in use is highlighted
+const sameTheme = (a) => Object.keys(THEME_DEFAULT).every((k) => String(a[k] ?? THEME_DEFAULT[k]) === String(SET.theme?.[k] ?? THEME_DEFAULT[k]));
+function markThemePresets() {
+  document.querySelectorAll('#setThemePresets button').forEach((b, i) => b.classList.toggle('active', !!THEMES[i] && sameTheme({ ...THEME_DEFAULT, ...THEMES[i][1] })));
+  document.querySelectorAll('#setMyThemes .theme-tag').forEach((b, i) => b.classList.toggle('active', !!SET.myThemes?.[i] && sameTheme(SET.myThemes[i].theme)));
+}
+function buildThemePresets() {
+  const box = $('setThemePresets'); box.innerHTML = '';
+  for (const [name, th] of THEMES) {
+    const b = document.createElement('button'); b.textContent = name;
+    b.classList.toggle('active', sameTheme({ ...THEME_DEFAULT, ...th }));
+    b.onclick = () => { SET.theme = { ...THEME_DEFAULT, ...th }; commit(); syncThemeSliders(); buildThemePresets(); };
+    box.appendChild(b);
+  }
+  const mine = $('setMyThemes'); mine.innerHTML = '';
+  const list = SET.myThemes || [];
+  $('myThemesEmpty').style.display = list.length ? 'none' : '';
+  for (const t of list) {
+    const tag = document.createElement('span'); tag.className = 'preset-tag theme-tag';
+    tag.classList.toggle('active', sameTheme(t.theme));
+    tag.innerHTML = `<span></span><button title="Usuń motyw">${icon('close')}</button>`;
+    tag.firstChild.textContent = t.name; tag.title = 'Użyj motywu „' + t.name + '”';
+    tag.firstChild.onclick = () => { SET.theme = { ...THEME_DEFAULT, ...t.theme }; commit(); syncThemeSliders(); buildThemePresets(); };
+    tag.querySelector('button').onclick = () => { SET.myThemes = list.filter((x) => x !== t); saveSettings(); buildThemePresets(); };
+    mine.appendChild(tag);
+  }
+}
+function saveMyTheme() {
+  const inp = $('myThemeName'), name = inp.value.trim();
+  if (!name) { inp.focus(); toast('Wpisz nazwę motywu'); return; }
+  const list = (SET.myThemes || []).filter((x) => x.name.toLowerCase() !== name.toLowerCase());
+  const replaced = list.length !== (SET.myThemes || []).length;
+  list.push({ name, theme: { ...THEME_DEFAULT, ...SET.theme } });
+  SET.myThemes = list; saveSettings(); inp.value = ''; buildThemePresets();
+  toast(replaced ? `Motyw „${name}” nadpisany` : `Zapisano motyw „${name}”`);
+}
+$('myThemeSave').onclick = saveMyTheme;
+$('myThemeName').addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); saveMyTheme(); } e.stopPropagation(); });
+buildThemePresets();
+$('thReset').onclick = () => { SET.theme = { ...THEME_DEFAULT }; commit(); syncThemeSliders(); buildThemePresets(); };
 function openSettings() {
   $('setTrail').value = SET.trailLen; $('setOrbit').value = SET.orbitOpacity; $('setLabel').value = SET.labelSize;
   $('setUi').value = SET.uiScale; $('setFov').value = SET.fov; $('setSens').value = SET.mouseSens; $('setZoom').value = SET.zoomSens ?? 1; $('setInvert').checked = SET.invertZoom;
-  applySettings(); buildWarpPresetEditor(); $('settingsOverlay').classList.add('show');
+  syncSkySettings(); syncThemeSliders(); applySettings(); buildWarpPresetEditor(); $('settingsOverlay').classList.add('show');
 }
 // Settings > time speed buttons: remove with the cross, add a value with its unit, or go back to the default list
 function buildWarpPresetEditor() {
@@ -2975,8 +4263,107 @@ syncViewZoom();
 $('setUi').onchange = (e) => { SET.uiScale = +e.target.value; commit(); };
 $('setUi').oninput = (e) => { $('setUiVal').textContent = Math.round(+e.target.value * 100) + '%'; };
 $('setInvert').onchange = (e) => { SET.invertZoom = e.target.checked; commit(); };
+// Settings > Sky: constellation lines and names, planets as points of light
+function syncSkySettings() {
+  $('setConstLines').checked = $('viewConst').checked = !!SET.constLines; $('constBtn').classList.toggle('on', !!SET.constLines); $('setConstNames').checked = SET.constNames !== false; $('setSkyPlanets').checked = SET.skyPlanets !== false;
+  $('setConstOp').value = SET.constOpacity ?? 0.55;
+  $('setConstNames').disabled = $('setConstOp').disabled = !SET.constLines;
+  $('setConstNames').closest('.switch').classList.toggle('off', !SET.constLines); $('setConstOp').closest('.srow').classList.toggle('off', !SET.constLines);
+}
+syncSkySettings();
+$('viewConst').onchange = (e) => { SET.constLines = e.target.checked; commit(); syncSkySettings(); };
+$('setConstLines').onchange = (e) => { SET.constLines = e.target.checked; commit(); syncSkySettings(); };
+$('setConstNames').onchange = (e) => { SET.constNames = e.target.checked; commit(); };
+$('setSkyPlanets').onchange = (e) => { SET.skyPlanets = e.target.checked; commit(); };
+bindRange('setConstOp', 'constOpacity');
 document.querySelectorAll('#setLineMode button').forEach((b) => { b.onclick = () => { SET.lineMode = b.dataset.v; commit(); }; });
-$('setReset').onclick = () => { Object.assign(SET, SET_DEFAULT, { warpPresets: [...SET_DEFAULT.warpPresets] }); openSettings(); saveSettings(); syncViewZoom(); buildWarpChips(); };
+// resets only the open tab
+const RESET_KEYS = { view: ['trailLen', 'orbitOpacity', 'lineMode', 'lineColor', 'constLines', 'constNames', 'constOpacity', 'skyPlanets'], ui: ['labelSize', 'uiScale', 'panelDock'], theme: [], time: ['warpPresets'], cam: ['fov', 'mouseSens', 'zoomSens', 'invertZoom'], keys: ['binds'] };
+$('setReset').onclick = () => {
+  const tab = $('setReset').dataset.st || 'view';
+  for (const k of RESET_KEYS[tab]) SET[k] = Array.isArray(SET_DEFAULT[k]) ? [...SET_DEFAULT[k]] : SET_DEFAULT[k];
+  if (tab === 'theme') SET.theme = { ...THEME_DEFAULT };
+  if (tab === 'keys') { delete SET.binds; loadBinds(); }
+  openSettings(); saveSettings(); syncViewZoom(); buildWarpChips();
+};
+// Settings > Klawisze: two keys per action; a key taken by another action of the same kind moves over to this one
+function saveBinds() {
+  const own = {};
+  for (const a of ACTIONS) if (BINDS[a.id].join('|') !== a.def.slice(0, 2).join('|')) own[a.id] = BINDS[a.id].filter(Boolean);
+  SET.binds = own; saveSettings(); loadBinds();
+}
+function setBind(id, slot, combo) {
+  const a = ACTION[id];
+  if (combo) for (const b of ACTIONS) {
+    if (b.id === id || !clash(a, b)) continue;
+    const i = BINDS[b.id].indexOf(combo);
+    if (i >= 0) { BINDS[b.id].splice(i, 1); toast(`${keyName(combo)}: zabrano z akcji „${b.label}”`); }
+  }
+  const list = BINDS[id].slice(); list[slot] = combo || '';
+  BINDS[id] = list.filter(Boolean);
+  saveBinds(); buildKeyList();
+}
+function buildKeyList() {
+  const box = $('keyList'), q = ($('keySearch').value || '').trim().toLowerCase();
+  box.innerHTML = '';
+  let g = null;
+  for (const a of ACTIONS) {
+    const names = BINDS[a.id].map(keyName);
+    if (q && !(a.label + ' ' + a.g + ' ' + names.join(' ')).toLowerCase().includes(q)) continue;
+    if (a.g !== g) { g = a.g; const h = document.createElement('h4'); h.textContent = g; box.appendChild(h); }
+    const row = document.createElement('div'); row.className = 'key-row';
+    const lb = document.createElement('span'); lb.textContent = a.label; row.appendChild(lb);
+    for (const slot of [0, 1]) {
+      const b = document.createElement('button'); b.className = 'key-cap' + (BINDS[a.id][slot] ? '' : ' empty');
+      b.textContent = BINDS[a.id][slot] ? names[slot] : '—';
+      b.title = 'Kliknij i naciśnij klawisz';
+      b.onclick = () => startKeyListen(b, a.id, slot);
+      row.appendChild(b);
+    }
+    const def = a.def.slice(0, 2).join('|'), changed = BINDS[a.id].join('|') !== def;
+    const r = document.createElement('button'); r.className = 'key-reset icon-btn'; r.innerHTML = icon('restore'); r.title = 'Przywróć domyślne: ' + (a.def.map(keyName).join(', ') || 'brak');
+    r.style.visibility = changed ? '' : 'hidden';
+    r.onclick = () => { for (const c of a.def) setBind(a.id, 9, ''); BINDS[a.id] = []; a.def.slice(0, 2).forEach((c, i) => setBind(a.id, i, c)); };
+    row.appendChild(r);
+    box.appendChild(row);
+  }
+  if (!box.children.length) box.innerHTML = '<p class="dim">Nic nie pasuje do wyszukiwania.</p>';
+}
+function startKeyListen(btn, id, slot) {
+  stopKeyListen();
+  btn.classList.add('listen'); btn.textContent = 'Naciśnij klawisz…';
+  const a = ACTION[id], allowMod = a.ctx === 'move' || a.ctx === 'ship';
+  const onKey = (e) => {
+    e.preventDefault(); e.stopImmediatePropagation();
+    if (e.code === 'Escape') { stopKeyListen(); buildKeyList(); return; }
+    if (e.code === 'Backspace' && !e.ctrlKey && !e.shiftKey && !e.altKey) { stopKeyListen(); setBind(id, slot, ''); return; }
+    if (isModifier(e.code) && !allowMod) return; // wait for the full combination
+    let c = comboOf(e);
+    if (allowMod) c = e.code; // held keys are single physical keys
+    stopKeyListen(); setBind(id, slot, c);
+  };
+  keyListen = { btn, onKey };
+  window.addEventListener('keydown', onKey, true);
+}
+function stopKeyListen() {
+  if (!keyListen) return;
+  window.removeEventListener('keydown', keyListen.onKey, true);
+  keyListen.btn.classList.remove('listen'); keyListen = null;
+}
+$('keySearch').addEventListener('input', buildKeyList);
+$('keySearch').addEventListener('keydown', (e) => e.stopPropagation());
+{ const o = openSettings; openSettings = function () { o(); stopKeyListen(); $('keySearch').value = ''; buildKeyList(); }; }
+// the help window lists the current keys
+function buildHelpKeys() {
+  const dls = document.querySelectorAll('#helpOverlay .cols dl');
+  if (!dls.length) return;
+  const show = ['pause', 'faster', 'slower', 'reverse', 'jumpF', 'jumpB', 'now', 'undo', 'redo', 'save', 'open', 'delete', 'dup', 'focus', 'throw', 'freeFly', 'ship', 'walk',
+    'orbits', 'trails', 'labels', 'grid', 'constLines', 'predict', 'hz', 'hill', 'vectors', 'hideUi', 'leftPanel', 'rightPanel', 'lightPulse', 'soundWave', 'settings', 'shot', 'full'];
+  const rows = show.filter((id) => BINDS[id].length).map((id) => `<dt>${BINDS[id].map(keyName).join(' / ')}</dt><dd>${ACTION[id].label.toLowerCase()}</dd>`);
+  const half = Math.ceil(rows.length / 2);
+  dls[0].innerHTML = rows.slice(0, half).join('');
+  dls[1].innerHTML = rows.slice(half).join('') + `<dt>${['mvFwd', 'mvLeft', 'mvBack', 'mvRight'].map(keyOf).join('/')}</dt><dd>ruch w locie, na powierzchni i łazikiem</dd><dt>Mysz</dt><dd>LPM obrót · PPM rozglądanie · kółko zoom · 2× klik skup</dd><dt>Ctrl + mysz</dt><dd>widok 360° wokół obiektu lub statku</dd><dt>Wszystkie</dt><dd>Ustawienia › Klawisze</dd>`;
+}
 $('settingsClose').onclick = $('settingsDone').onclick = () => $('settingsOverlay').classList.remove('show');
 $('settingsOverlay').onclick = (e) => { if (e.target.id === 'settingsOverlay') e.currentTarget.classList.remove('show'); };
 hydrateIcons();
@@ -2990,6 +4377,12 @@ const layout = initLayout([
   { id: 'timebar', el: $('timebar'), name: 'Pasek czasu', minW: 760, minH: 108, fixedH: true },
   { id: 'flyhud', el: $('flyHud'), name: 'Panel lotu', minW: 460, minH: 120, fixedH: true },
 ]);
+{ // time bar: hide history, then jump, when the bar is too narrow for all five groups
+  const tb = $('timebar');
+  const fit = () => { const w = tb.getBoundingClientRect().width / (parseFloat(document.body.style.zoom) || 1);
+    tb.classList.toggle('tb-n1', w < 1160); tb.classList.toggle('tb-n2', w < 870); };
+  new ResizeObserver(fit).observe(tb); fit();
+}
 function toggleLayoutEdit() {
   const fh = $('flyHud'); if (!fh.dataset.built) buildFreeHud(fh);
   const on = layout.toggleEdit();
@@ -3255,10 +4648,10 @@ function groundUnder(b, lat, lon) {
 function placeWalkCamera(e, q, dt) {
   const w = walk;
   // movement on the surface
-  const f = (keys.has('KeyW') || keys.has('ArrowUp') ? 1 : 0) - (keys.has('KeyS') || keys.has('ArrowDown') ? 1 : 0);
-  const r = (keys.has('KeyD') || keys.has('ArrowRight') ? 1 : 0) - (keys.has('KeyA') || keys.has('ArrowLeft') ? 1 : 0);
-  const u = (keys.has('KeyE') || keys.has('PageUp') ? 1 : 0) - (keys.has('KeyQ') || keys.has('PageDown') ? 1 : 0);
-  const run = keys.has('ShiftLeft') || keys.has('ShiftRight') ? 6 : 1;
+  const f = (held('mvFwd') ? 1 : 0) - (held('mvBack') ? 1 : 0);
+  const r = (held('mvRight') ? 1 : 0) - (held('mvLeft') ? 1 : 0);
+  const u = (held('mvUp') ? 1 : 0) - (held('mvDown') ? 1 : 0);
+  const run = held('mvRun') ? 6 : 1;
   const R0 = sim.rad[e.index];
   const sp = Math.max(0.0014, w.alt * 0.9) * run; // km/s: walking pace on the ground, faster higher up
   if (f || r) {
@@ -3358,9 +4751,9 @@ function updateDrive(b, T, q, dt) {
   const d = drive, R = T.R, Rm = R * 1000;
   dt = Math.min(dt, 0.1);
   // controls
-  const f = (keys.has('KeyW') || keys.has('ArrowUp') ? 1 : 0) - (keys.has('KeyS') || keys.has('ArrowDown') ? 1 : 0);
-  const r = (keys.has('KeyD') || keys.has('ArrowRight') ? 1 : 0) - (keys.has('KeyA') || keys.has('ArrowLeft') ? 1 : 0);
-  const brake = keys.has('KeyX');
+  const f = (held('mvFwd') ? 1 : 0) - (held('mvBack') ? 1 : 0);
+  const r = (held('mvRight') ? 1 : 0) - (held('mvLeft') ? 1 : 0);
+  const brake = held('mvStop');
   const target = brake ? 0 : f * d.max * (f < 0 ? 0.5 : 1);
   const acc = Math.max(0.02, d.max * 0.5) * (brake ? 3 : 1);
   d.speed += Math.max(-acc * dt, Math.min(acc * dt, target - d.speed));
@@ -3466,7 +4859,7 @@ $('drExit').onclick = () => exitDrive(false);
 $('drWalk').onclick = () => { if (!drive) return; const d = drive; exitDrive(true); enterWalk(d.lat / DEG_, d.lon / DEG_, d.p.name, d.body); walk.heading = d.heading; walk.lat += Math.cos(d.heading + Math.PI / 2) * 3e-3 / d.body.def.radius; };
 
 // ---------------------------------------------------------------- free flight (WASD / arrows + mouse)
-const FLY_KEYS = new Set(['KeyX', 'KeyW', 'KeyA', 'KeyS', 'KeyD', 'KeyQ', 'KeyE', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'ShiftLeft', 'ShiftRight', 'PageUp', 'PageDown']);
+
 const C_KMS = 299792.458, LY_KM = 9.4607e12, AU_KM = 1.495978707e8;
 const FLY_PRESETS = [['1 km/s', 1], ['100 km/s', 100], ['c', C_KMS], ['1000 c', 1000 * C_KMS], ['1 AU/s', AU_KM], ['1 rok św./s', LY_KM], ['100 lat św./s', 100 * LY_KM], ['10 tys. lat św./s', 1e4 * LY_KM], ['1 mln lat św./s', 1e6 * LY_KM]];
 const free0 = { fixed: null }; // remembered between flights
@@ -3502,9 +4895,9 @@ function exitFree(silent) {
   const r = free.rel, d = len(r);
   cam.dist = cam.distT = Math.max(d, sim.rad[focus.index] * 1.01);
   cam.az = cam.azT = Math.atan2(-r[1], r[0]); cam.el = cam.elT = Math.asin(Math.max(-1, Math.min(1, r[2] / d)));
-  cam.tilt = cam.yaw = 0;
+  cam.tilt = cam.yaw = 0; cam.oq.identity();
   if (trip) endTrip(null);
-  free = null; keys.clear(); shipGroup.visible = false; tripPath.l.visible = tripPath.dot.visible = false;
+  free = null; keys.clear(); shipGroup.visible = false; $('shipMarks')?.classList.remove('show'); tripPath.l.visible = tripPath.dot.visible = false;
   document.body.classList.remove('flying');
   document.querySelector('[data-act=fly]')?.classList.remove('active');
   $('flyHud').classList.remove('show');
@@ -3519,12 +4912,12 @@ function freeLook(dx, dy) {
     const c2 = co.clone().applyQuaternion(_fq); if (Math.abs(c2.y) < 0.995) co.copy(c2);
     co.normalize(); return;
   }
+  if (free.ship) { shipMouse(dx, dy, s); return; } // the ship turns about its own axes, the camera follows it
   if (!free.pivotArr) free.pivot = null; // looked elsewhere: the next Ctrl + drag picks what is in view then
   _fq.setFromAxisAngle(_fy, -dx * s); free.quat.premultiply(_fq);
   _fv.set(1, 0, 0).applyQuaternion(free.quat); _fq.setFromAxisAngle(_fv, -dy * s); free.quat.premultiply(_fq);
   free.quat.normalize();
   if (trip) trip.lookT = performance.now();
-  if (free.ship) { free.ship.yawV = (free.ship.yawV || 0) + dx * 0.02; free.ship.pitchV = (free.ship.pitchV || 0) + dy * 0.02; free.ship.yawV = Math.max(-1.5, Math.min(1.5, free.ship.yawV)); free.ship.pitchV = Math.max(-1.5, Math.min(1.5, free.ship.pitchV)); }
 }
 // Ctrl + drag in free flight: orbit around the object in view (a galaxy, nebula, cluster...) from any side, over its
 // poles too; Ctrl + wheel: closer or farther. The pivot is the place you arrived at, else the object nearest the
@@ -3571,6 +4964,16 @@ function freeOrbitZoom(deltaY) {
   freeOrbitApply(_ov);
   showFreeHud();
 }
+// Ctrl + drag around a focused body (planet, star, galaxy...): a full 360 degree overlook, over the poles as well,
+// about the camera's own axes (the normal drag keeps a fixed north up and stops at the poles)
+const _lq = new THREE.Quaternion(), _lv = new THREE.Vector3();
+function overlook(dx, dy) {
+  if (focus.def?.surface && focus.surfQ) return;
+  const s = 0.005 * SET.mouseSens;
+  _lv.set(0, 1, 0).applyQuaternion(camera.quaternion); _lq.setFromAxisAngle(_lv, -dx * s); cam.oq.premultiply(_lq);
+  _lv.set(1, 0, 0).applyQuaternion(camera.quaternion); _lq.setFromAxisAngle(_lv, -dy * s); cam.oq.premultiply(_lq);
+  cam.oq.normalize();
+}
 function nearestSurface(abs) {
   let best = Infinity, who = null;
   for (const b of sim.bodies) {
@@ -3585,17 +4988,17 @@ function updateFreeCamera(dt) {
   let abs = add(fp, free.rel);
   const near = nearestSurface(abs);
   const alt = Math.max(near.d, 0.001);
-  const boost = (keys.has('ShiftLeft') || keys.has('ShiftRight') ? 8 : 1);
+  const boost = (held('mvRun') ? 8 : 1);
   // auto: km/s scaled by distance to the nearest surface; fixed: the speed the user picked
   const target = (free.fixed || Math.max(0.02, alt * 0.7) * free.mult) * boost;
   const sh0 = !!free.ship;
-  const f = (keys.has('KeyW') || (!sh0 && keys.has('ArrowUp')) ? 1 : 0) - (keys.has('KeyS') || (!sh0 && keys.has('ArrowDown')) ? 1 : 0);
-  const r = (keys.has('KeyD') || keys.has('ArrowRight') ? 1 : 0) - (keys.has('KeyA') || keys.has('ArrowLeft') ? 1 : 0);
-  const u = (keys.has('KeyE') || keys.has('PageUp') ? 1 : 0) - (keys.has('KeyQ') || keys.has('PageDown') ? 1 : 0);
+  const f = (heldBut('mvFwd', sh0) ? 1 : 0) - (heldBut('mvBack', sh0) ? 1 : 0);
+  const r = (held('mvRight') ? 1 : 0) - (held('mvLeft') ? 1 : 0);
+  const u = (held('mvUp') ? 1 : 0) - (held('mvDown') ? 1 : 0);
   const moving = f || r || u;
   if (trip && moving) endTrip('Autopilot wyłączony, sterujesz ręcznie');
   if (moving || trip) free.pivot = free.pivotArr = null;
-  if (trip) { tripStep(dt); abs = add(sim.pos(focus.index), free.rel); }
+  if (trip) { tripStep(dt); abs = add(sim.pos(focus.index), free.rel); if (free.ship) { free.ship.q.copy(free.quat); free.ship.camF.copy(free.quat); free.ship.orb.identity(); free.ship.w.set(0, 0, 0); } }
   else if (free.ship) shipStep(dt, target / boost, boost, f, r, u);
   else free.speed += ((moving ? target : 0) - free.speed) * (1 - Math.exp(-dt * 6));
   if (trip) { /* moved by the autopilot */ }
@@ -3641,43 +5044,122 @@ function updateFreeCamera(dt) {
   if (frame % 10 === 0) showFreeHud(n2);
 }
 
-// ---------------------------------------------------------------- spaceship mode (inside free flight): throttle, inertia, roll
-// W/S move the throttle (it stays where you leave it), X cuts it, the ship accelerates and brakes with inertia,
-// A/D roll, Q/E vertical thrusters, Shift = afterburner, mouse drag steers. Top speed = the flight speed setting.
+// ---------------------------------------------------------------- spaceship mode (inside free flight): 6 degrees of freedom
+// In space there is no up or down: the ship turns about its OWN axes (pitch, yaw, roll), nothing ever levels it
+// to a horizon, and a full loop or flying upside down is the same as any other attitude. The camera hangs behind
+// the ship and follows its attitude with a short lag, so turns and rolls are visible on the model.
+// Flight assist (Z, on by default): the reaction-control thrusters stop rotations when you let go and the ship
+// flies where its nose points. Without it the ship is Newtonian: it keeps spinning and drifting until you
+// counter-thrust (X kills rotation and throttle). W/S throttle, Q/E vertical thrusters, Shift afterburner.
+const SHIP_RATE = { pitch: 1.1, yaw: 0.9, roll: 1.8 }; // rad/s commanded by the keys
+const SHIP_ACC = 2.6;                                  // rad/s^2 angular acceleration of the thrusters (assist off)
+const SHIP_TAU = 0.22;                                 // s, rate damping time constant with flight assist
+const _sq0 = new THREE.Quaternion(), _sw0 = new THREE.Vector3(), _sw1 = new THREE.Vector3();
 function toggleShip() {
   if (!free) enterFree();
   if (!free) return;
   if (free.ship) {
+    free.quat.copy(free.ship.q);
     free.speed = free.ship.vel.length(); free.dir = free.speed > 0 ? free.ship.vel.clone().normalize() : null; free.ship = null; shipGroup.visible = false;
+    $('shipMarks')?.classList.remove('show');
     toast('Statek wyłączony, zwykły lot swobodny');
   } else {
-    free.ship = { thr: 0, vel: new THREE.Vector3(), roll: 0, bank: 0, pitchV: 0, yawV: 0, burn: 0 };
+    free.ship = { thr: 0, vel: new THREE.Vector3(), q: free.quat.clone(), camF: free.quat.clone(), orb: new THREE.Quaternion(), camK: 1, w: new THREE.Vector3(), cmdW: new THREE.Vector3(), tq: new THREE.Vector3(), force: new THREE.Vector3(), assist: SET.shipAssist !== false, burn: 0 };
     buildShip(); shipGroup.visible = true;
-    toast('Statek: W/S ciąg, X stop, mysz albo strzałki sterują, A/D przechył, Q/E w górę i w dół, Shift dopalacz. Prędkość maksymalną ustawiasz suwakiem lub klawiszami 1–9. C wyłącza statek.');
+    toast('Statek: lot bez góry i dołu. W/S ciąg, mysz albo strzałki obracają statek wokół jego osi, A/D przechył, Q/E silniczki góra/dół, Z asystent lotu, X stop, Shift dopalacz. Ctrl + przeciąganie obraca kamerę wokół statku, Ctrl + kółko przybliża. C wyłącza statek.');
   }
   showFreeHud();
 }
-// Responsive arcade handling: the throttle stays where you leave it, the ship reaches the commanded
-// velocity in a fraction of a second and always flies where its nose points (no long drift).
+function toggleShipAssist() {
+  if (!free?.ship) return;
+  const sh = free.ship; sh.assist = !sh.assist; SET.shipAssist = sh.assist; commit();
+  toast(sh.assist ? 'Asystent lotu włączony: statek leci tam, gdzie nos, obroty same się wygaszają' : 'Asystent lotu wyłączony: pełna bezwładność, statek dryfuje i obraca się, dopóki nie skontrujesz');
+  showFreeHud();
+}
+// mouse drag = a short push on the thrusters about the ship's own axes (same total turn as dragging the view)
+function shipMouse(dx, dy, s) {
+  const sh = free.ship, k = 1 / SHIP_TAU;
+  sh.w.x -= dy * s * k; sh.w.y -= dx * s * k;
+  sh.w.x = Math.max(-3, Math.min(3, sh.w.x)); sh.w.y = Math.max(-3, Math.min(3, sh.w.y));
+}
 function shipStep(dt, vmax, boost, f, r, u) {
   const sh = free.ship;
   if (f) sh.thr = Math.max(-0.25, Math.min(1, sh.thr + f * dt * 1.6));
-  if (keys.has('KeyX')) sh.thr = 0;
-  // arrow keys steer (pitch / yaw), A/D roll; mouse drag steers directly (freeLook)
-  const pitch = (keys.has('ArrowDown') ? 1 : 0) - (keys.has('ArrowUp') ? 1 : 0), yaw = (keys.has('ArrowLeft') ? 1 : 0) - (keys.has('ArrowRight') ? 1 : 0);
-  const roll = (keys.has('KeyD') ? 1 : 0) - (keys.has('KeyA') ? 1 : 0);
-  if (pitch) { _fv.set(1, 0, 0).applyQuaternion(free.quat); _fq.setFromAxisAngle(_fv, -pitch * dt * 1.1); free.quat.premultiply(_fq); }
-  if (yaw) { _fv.set(0, 1, 0).applyQuaternion(free.quat); _fq.setFromAxisAngle(_fv, yaw * dt * 1.1); free.quat.premultiply(_fq); sh.yawV = Math.max(-1.5, Math.min(1.5, sh.yawV - yaw * dt * 4)); }
-  if (roll) { _fv.set(0, 0, -1).applyQuaternion(free.quat); _fq.setFromAxisAngle(_fv, -roll * dt * 1.8); free.quat.premultiply(_fq); }
-  if (pitch) sh.pitchV = Math.max(-1.5, Math.min(1.5, sh.pitchV + pitch * dt * 4));
-  free.quat.normalize();
-  sh.roll += (roll - sh.roll) * (1 - Math.exp(-dt * 8));
-  const fw = new THREE.Vector3(0, 0, -1).applyQuaternion(free.quat), up = new THREE.Vector3(0, 1, 0).applyQuaternion(free.quat);
-  const tgt = fw.multiplyScalar(sh.thr * vmax * boost).add(up.multiplyScalar(u * vmax * 0.35));
-  sh.vel.lerp(tgt, 1 - Math.exp(-dt / 0.18));
-  if (sh.vel.length() < vmax * 1e-4 && sh.thr === 0 && !u) sh.vel.set(0, 0, 0);
-  sh.burn += ((Math.abs(sh.thr) * (boost > 1 ? 1.8 : 1) + (u ? 0.25 : 0)) - sh.burn) * (1 - Math.exp(-dt * 10));
+  const stop = held('mvStop');
+  if (stop) sh.thr = 0;
+  // body rates commanded by the keys: x = pitch, y = yaw, z = roll (three.js camera axes: x right, y up, -z nose)
+  const pitch = (held('shUp') ? 1 : 0) - (held('shDown') ? 1 : 0), yaw = (held('shYawL') ? 1 : 0) - (held('shYawR') ? 1 : 0);
+  const roll = (held('shRollR') ? 1 : 0) - (held('shRollL') ? 1 : 0);
+  sh.cmdW.set(pitch * SHIP_RATE.pitch, yaw * SHIP_RATE.yaw, -roll * SHIP_RATE.roll); // D = right wing down
+  _sw0.copy(sh.w);
+  if (sh.assist || stop) { // thrusters drive the rates to what the keys ask for (zero = hold attitude)
+    sh.w.lerp(sh.cmdW, 1 - Math.exp(-dt / (stop && !sh.assist ? 0.6 : SHIP_TAU)));
+  } else { // Newtonian: keys give angular acceleration, rotation continues after release
+    sh.w.x += pitch * SHIP_ACC * dt; sh.w.y += yaw * SHIP_ACC * dt; sh.w.z -= roll * SHIP_ACC * 1.4 * dt;
+    sh.w.clampLength(0, 2.5);
+  }
+  if (sh.w.lengthSq() < 1e-8 && !pitch && !yaw && !roll) sh.w.set(0, 0, 0);
+  // thruster torque this frame (for the RCS jets on the model)
+  sh.tq.subVectors(sh.w, _sw0).divideScalar(Math.max(dt, 1e-3) * SHIP_ACC); sh.tq.clampLength(0, 1);
+  // integrate attitude in the body frame: q = q * exp(w dt)
+  const wl = sh.w.length();
+  if (wl > 0) { _sw1.copy(sh.w).divideScalar(wl); _sq0.setFromAxisAngle(_sw1, wl * dt); sh.q.multiply(_sq0).normalize(); }
+  // translation
+  const fw = _sw1.set(0, 0, -1).applyQuaternion(sh.q), up = new THREE.Vector3(0, 1, 0).applyQuaternion(sh.q);
+  const vcap = vmax * boost;
+  if (sh.assist) {
+    const tgt = fw.clone().multiplyScalar(sh.thr * vcap).add(up.clone().multiplyScalar(u * vmax * 0.35));
+    _sw0.copy(sh.vel);
+    sh.vel.lerp(tgt, 1 - Math.exp(-dt / 0.18));
+    if (sh.vel.length() < vmax * 1e-4 && sh.thr === 0 && !u) sh.vel.set(0, 0, 0);
+    // what the thrusters push (body frame): the main engines only forward, the RCS for the rest
+    _sw0.subVectors(sh.vel, _sw0).applyQuaternion(_sq0.copy(sh.q).invert()).divideScalar(Math.max(dt, 1e-3) * Math.max(vmax, 1e-9) * 2);
+    sh.force.copy(_sw0).clampLength(0, 1);
+  } else {
+    const acc = vcap / 4; // full throttle reaches the speed setting in about 4 s
+    sh.vel.addScaledVector(fw, sh.thr * acc * dt).addScaledVector(up, u * acc * 0.35 * dt);
+    const L = sh.vel.length(); if (L > vcap * 2) sh.vel.multiplyScalar(Math.max(vcap * 2 / L, Math.exp(-dt))); // never faster than twice the setting
+    sh.force.set(0, u * 0.35, -sh.thr);
+  }
+  sh.burn += ((Math.max(0, sh.thr) * (boost > 1 ? 1.8 : 1)) - sh.burn) * (1 - Math.exp(-dt * 10));
   free.speed = sh.vel.length();
+  // the camera follows the ship's attitude with a lag (no fixed up: it takes the ship's roll as well)
+  sh.camF.slerp(sh.q, 1 - Math.exp(-dt / 0.28)).normalize();
+  if (!ctrlDown) sh.orb.slerp(_qI, 1 - Math.exp(-dt / 0.45)); // Ctrl released: the camera swings back behind the ship
+  free.quat.copy(sh.camF).multiply(sh.orb).normalize();
+}
+// Ctrl + drag in the ship: orbit the camera 360 degrees around it (Ctrl + wheel: closer / farther)
+const _qI = new THREE.Quaternion();
+let ctrlDown = false;
+for (const t of ['keydown', 'keyup']) window.addEventListener(t, (e) => { ctrlDown = e.ctrlKey || e.metaKey; });
+window.addEventListener('blur', () => { ctrlDown = false; });
+function shipOrbit(dx, dy) {
+  const sh = free.ship, s = 0.005 * SET.mouseSens;
+  ctrlDown = true;
+  _sq0.setFromAxisAngle(_sw1.set(0, 1, 0), -dx * s); sh.orb.multiply(_sq0);
+  _sq0.setFromAxisAngle(_sw1.set(1, 0, 0), -dy * s); sh.orb.multiply(_sq0);
+  sh.orb.normalize();
+}
+// velocity and nose markers: where the ship drifts (prograde / retrograde) and where its nose points
+function updateShipMarks() {
+  const el = $('shipMarks'), sh = free?.ship;
+  if (!el) return;
+  if (!sh || trip) { el.classList.remove('show'); return; }
+  el.classList.add('show');
+  const W = window.innerWidth, H = window.innerHeight, ty = Math.tan(camera.fov * Math.PI / 360), tx = ty * camera.aspect;
+  _sq0.copy(camera.quaternion).invert();
+  const place = (node, v) => {
+    if (!v) { node.style.display = 'none'; return; }
+    _sw1.copy(v).applyQuaternion(_sq0);
+    if (_sw1.z > -1e-6) { node.style.display = 'none'; return; }
+    const x = (_sw1.x / -_sw1.z) / tx, y = (_sw1.y / -_sw1.z) / ty;
+    if (Math.abs(x) > 1.05 || Math.abs(y) > 1.05) { node.style.display = 'none'; return; }
+    node.style.display = ''; node.style.transform = `translate(${((x + 1) / 2 * W).toFixed(1)}px, ${((1 - y) / 2 * H).toFixed(1)}px)`;
+  };
+  const vl = sh.vel.length(), vd = vl > 1e-9 ? sh.vel.clone().divideScalar(vl) : null;
+  place(el.querySelector('.sm-pro'), vd);
+  place(el.querySelector('.sm-retro'), vd && vd.clone().negate());
+  place(el.querySelector('.sm-nose'), new THREE.Vector3(0, 0, -1).applyQuaternion(sh.q));
 }
 // the ship is drawn in its own small scene on top of the sky, just in front of the camera (third person)
 const shipScene = new THREE.Scene(), shipCam = new THREE.PerspectiveCamera(50, 1, 0.05, 400);
@@ -3695,13 +5177,14 @@ const _sv = new THREE.Vector3(), _sq = new THREE.Quaternion();
 function updateShipModel(dt) {
   const sh = free.ship;
   shipCam.aspect = camera.aspect; shipCam.fov = camera.fov; shipCam.updateProjectionMatrix();
-  // the model banks into turns and rolls, and leans a little with the mouse; the camera itself never lags
-  sh.bank += ((-sh.roll * 0.45 - (sh.yawV || 0) * 0.35) - sh.bank) * (1 - Math.exp(-dt * 8));
-  sh.yawV *= Math.exp(-dt * 8); sh.pitchV *= Math.exp(-dt * 8);
-  shipGroup.position.set(0, -1.05, -6.6);
-  shipGroup.rotation.set(0.06 + sh.pitchV * 0.12, sh.yawV * 0.12, sh.bank);
-  if (sh.fixView) { shipGroup.position.set(sh.fixView[0], sh.fixView[1], sh.fixView[2]); shipGroup.rotation.set(sh.fixView[3], sh.fixView[4], 0); } // test hook: inspect the model
-  shipModel.update(sh.burn, performance.now() / 1000);
+  // the ship hangs in front of the camera; its attitude relative to the (lagging) camera is what you see turn and roll
+  const oa = Math.min(1, 2 * Math.acos(Math.min(1, Math.abs(sh.orb.w))) / 0.6); // orbiting: the ship moves to the centre of the view
+  shipGroup.position.set(0, -1.05 * (1 - oa), -6.6).multiplyScalar(sh.camK);
+  _sq.copy(camera.quaternion).invert().multiply(sh.q); shipGroup.quaternion.copy(_sq);
+  if (sh.fixView) { shipGroup.position.set(sh.fixView[0], sh.fixView[1], sh.fixView[2]); shipGroup.rotation.set(sh.fixView[3], sh.fixView[4], sh.fixView[5] || 0); } // test hook: inspect the model
+  shipModel.update({ burn: sh.burn, tq: sh.tq, force: sh.force, w: sh.w }, performance.now() / 1000, dt);
+  updateShipMarks();
+
   // sunlight in camera space: direction to the brightest star
   let best = null, bl = -1;
   for (const b of sim.bodies) if (isSource(b)) { const d2 = (sim.px[b.index] - origin[0]) ** 2 + (sim.py[b.index] - origin[1]) ** 2 + (sim.pz[b.index] - origin[2]) ** 2; const l = srcLum(b) / d2; if (l > bl) { bl = l; best = b; } }
@@ -3721,10 +5204,12 @@ function buildFreeHud(el) {
     <div class="fh-ctl"><input type="range" class="fh-range" min="-1" max="26" step="0.01" title="Prędkość lotu (skala logarytmiczna)"><span class="fh-set"></span></div>
     <div class="fh-pre"><button data-v="auto" title="Klawisz 0">auto</button>${FLY_PRESETS.map(([n], i) => `<button data-i="${i}" title="Klawisz ${i + 1}">${n}</button>`).join('')}</div>
     <div class="fh-ship"><span class="fh-thr-l">ciąg</span><div class="fh-thr"><i></i><em></em></div><span class="fh-thr-v"></span></div>
-    <div class="fh-pre"><button data-ship="1" title="Klawisz C">Statek</button></div>
+    <div class="fh-pre"><button data-ship="1" title="Klawisz C">Statek</button><button data-assist="1" class="fh-assist" title="Klawisz Z">Asystent lotu</button></div>
+    <span class="fh-att"></span>
     <div class="fh-trip"><span class="fh-trip-t"></span><div class="fh-prog"><i></i></div><button data-trip-stop="1">Przerwij lot</button></div>
     <span class="dim fh-help"></span>`);
   el.querySelector('[data-ship]').addEventListener('click', () => toggleShip());
+  el.querySelector('[data-assist]').addEventListener('click', () => toggleShipAssist());
   el.querySelector('[data-trip-stop]').addEventListener('click', () => endTrip('Lot przerwany'));
   el.querySelector('.fh-range').addEventListener('input', (e) => setFreeSpeed(Math.pow(10, +e.target.value)));
   el.querySelector('.fh-pre').addEventListener('click', (e) => { const b = e.target.closest('button'); if (!b) return; setFreeSpeed(b.dataset.v === 'auto' ? null : FLY_PRESETS[+b.dataset.i][1]); });
@@ -3755,23 +5240,33 @@ function showFreeHud(n) {
     if (t < 0) { bar.style.left = (20 + t / 0.25 * 20) + '%'; bar.style.width = (-t / 0.25 * 20) + '%'; bar.className = 'rev'; }
     else { bar.style.left = '20%'; bar.style.width = t * 80 + '%'; bar.className = ''; }
     el.querySelector('.fh-thr-v').textContent = (t < 0 ? 'wstecz ' : '') + Math.round(Math.abs(t) * 100) + '%';
+    el.querySelector('[data-assist]').classList.toggle('on', sh.assist);
+    const dg = (v) => (v * 180 / Math.PI).toFixed(0).padStart(4, '\u2007');
+    el.querySelector('.fh-att').textContent = `obrót °/s · pochylenie ${dg(sh.w.x)} · odchylenie ${dg(sh.w.y)} · przechył ${dg(-sh.w.z)}${sh.assist ? '' : ' · bezwładność'}`;
   }
   el.querySelector('.fh-help').textContent = sh
-    ? 'W/S ciąg · X stop · mysz lub strzałki: sterowanie · A/D przechył · Q/E góra/dół · Shift dopalacz · C wyłącza statek · V powrót'
+    ? `W/S ciąg · X stop · mysz lub strzałki: pochylenie i odchylenie · A/D przechył · Q/E silniczki góra/dół · ${keyOf('shAssist')} asystent lotu · Shift dopalacz · Ctrl + mysz: kamera wokół statku · C wyłącza statek · V powrót`
     : trip ? 'suwak lub 1–9 = prędkość · kółko = oddal kamerę · mysz = rozglądanie · WASD = sterowanie ręczne · V = powrót' : 'WASD / strzałki · Q/E · Shift ×8 · kółko, suwak lub 1–9 = prędkość · C = statek · V = powrót';
   el.querySelectorAll('.fh-pre button[data-v], .fh-pre button[data-i]').forEach((b) => b.classList.toggle('on', b.dataset.v === 'auto' ? !free.fixed : FLY_PRESETS[+b.dataset.i][1] === free.fixed));
 }
 
 // ================================================================ the universe beyond: cosmic layers and the scale chip
 let cosmos = null, cosmosSky = 1, camAbsKm = [0, 0, 0], zoomAnim = null;
-setTimeout(() => { try { cosmos = buildCosmos($('labels'), (id) => { selectTab('trip'); tripSelect('c:' + id); }); scene.add(cosmos.root); } catch (e) { console.error(e); } }, 900);
+setTimeout(() => { try { cosmos = buildCosmos($('labels'), (id) => { selectTab('trip'); tripSelect('c:' + id); }); cosmos.setRenderer(renderer); scene.add(cosmos.root); } catch (e) { console.error(e); } }, 900);
 function updateCosmos() {
   const cp = camera.position;
   camAbsKm = [origin[0] + cp.x, origin[1] - cp.z, origin[2] + cp.y];
   const D = len(camAbsKm) / TLY;
-  if (stars) stars.material.uniforms.uObs.value.set(camAbsKm[0] / PC_KM, camAbsKm[2] / PC_KM, -camAbsKm[1] / PC_KM);
+  if (stars) {
+    stars.material.uniforms.uObs.value.set(camAbsKm[0] / PC_KM, camAbsKm[2] / PC_KM, -camAbsKm[1] / PC_KM);
+    // the stars' own motions (HYG space velocities), straight lines for up to 10 million years: past that the
+    // neighbourhood is a different set of stars anyway
+    const yr = (simTime - Date.UTC(2000, 0, 1, 12)) / 3.15576e10;
+    stars.material.uniforms.uYr.value = Math.max(-1e7, Math.min(1e7, yr));
+  }
   if (cosmos) {
     const W = window.innerWidth, H = window.innerHeight, focal = H * pixelRatio / (2 * Math.tan(THREE.MathUtils.degToRad(camera.fov / 2)));
+    setCosmicTime(window.__cosmicT ?? (simTime - Date.UTC(2000, 0, 1, 12)) / 3.15576e10); // __cosmicT: test hook
     cosmosSky = cosmos.update(camera, origin, camAbsKm, focal, pixelRatio, W, H).sky;
   }
   if (frame % 10 === 0) {
@@ -3813,7 +5308,7 @@ function stepZoomAnim(dt) {
 // A target is a nearby star system (its stars and planets are created when you set off), a galaxy or cluster
 // of the cosmic catalogue, or the way home. The autopilot turns the camera toward it, accelerates (the speed is
 // yours to change at any time), brakes smoothly on approach and stops at a distance that frames the target.
-const COSMIC_T = COSMIC.filter((c) => c[5] !== 'label' && c[5] !== 'here').map((c) => ({ id: 'c:' + c[0], key: c[0], name: c[1], note: c[7], kind: c[5], cosmic: true, size: c[6] * TLY, pos0: cosmicPos(c), bh: c[9] || (c[0] === 'sgra' ? 'sgra' : null) }));
+const COSMIC_T = COSMIC.filter((c) => c[5] !== 'label' && c[5] !== 'here').map((c) => ({ id: 'c:' + c[0], key: c[0], name: c[1], note: c[7], kind: c[5], cosmic: true, size: c[6] * TLY, get pos0() { return cosmicPosAt(c); }, bh: c[9] || (c[0] === 'sgra' ? 'sgra' : null) }));
 const TRIP_SYS = [HOME, ...SYSTEMS];
 const tripAll = () => [...TRIP_SYS, ...COSMIC_T];
 const tripFind = (id) => tripAll().find((t) => t.id === id);
@@ -3860,7 +5355,7 @@ function materialize(t) {
       const [A, B] = pre, M = A.GM + B.GM, st = orbitState(M, t.bin.a * AU, t.bin.e, 0.4);
       starBodies.push(tag(spawnPreset(A, add(P, scale(st.pos, -B.GM / M)), scale(st.vel, -B.GM / M), null, A.name)));
       starBodies.push(tag(spawnPreset(B, add(P, scale(st.pos, A.GM / M)), scale(st.vel, A.GM / M), null, B.name)));
-    } else pre.forEach((c, k) => starBodies.push(tag(spawnPreset(c, add(P, [k * 0.3 * TLY, k * 0.1 * TLY, 0]), [0, 0, 0], null, c.name)))); // e.g. R136a1 and Melnick 34, about a light year apart
+    } else pre.forEach((c, k) => starBodies.push(tag(spawnPreset(c, add(P, t.starPos ? t.starPos[k] : [k * 0.3 * TLY, k * 0.1 * TLY, 0]), [0, 0, 0], null, c.name)))); // e.g. R136a1 and Melnick 34, about a light year apart
     for (let i = 0; i < starBodies.length; i++) {
       const sb = starBodies[i];
       for (const p of planetsOf(pre[i].key)) {
@@ -3937,10 +5432,11 @@ function endTrip(msg) {
 }
 const _tq = new THREE.Quaternion(), _tm = new THREE.Matrix4(), _tv = new THREE.Vector3(), _tu = new THREE.Vector3(), _t0 = new THREE.Vector3();
 function aimAt(dirThree, dt, rate) {
-  _tu.set(0, 1, 0).applyQuaternion(free.quat);
+  const q = free.ship && !trip ? free.ship.q : free.quat; // in the ship the ship itself turns to the target (keeping its roll)
+  _tu.set(0, 1, 0).applyQuaternion(q);
   _tm.lookAt(_t0, dirThree, _tu); _tq.setFromRotationMatrix(_tm);
-  free.quat.slerp(_tq, 1 - Math.exp(-dt * rate)).normalize();
-  _tu.set(0, 0, -1).applyQuaternion(free.quat);
+  q.slerp(_tq, 1 - Math.exp(-dt * rate)).normalize();
+  _tu.set(0, 0, -1).applyQuaternion(q);
   return _tu.angleTo(dirThree);
 }
 function tripStep(dt) {
@@ -4043,14 +5539,16 @@ function fmtYears(y) {
 let tripFilter = 'stars';
 function tripMeta(t) {
   if (t.cosmic) return { col: t.kind === 'center' ? '#ffcf8a' : t.kind === 'universe' ? '#ff7a50' : t.kind === 'super' ? '#7fa2ff' : t.kind === 'nebula' ? '#ff9ac8' : t.kind === 'starcluster' ? '#ffe6a8' : t.kind === 'void' ? '#6a6f80' : t.kind === 'quasar' ? '#b9a6ff' : t.kind === 'bcg' ? '#ffd9a0' : '#c9d6ff', sub: { center: 'centrum Galaktyki', galaxy: 'galaktyka', dwarf: 'galaktyka karłowata', group: 'grupa galaktyk', cluster: 'gromada galaktyk', super: 'supergromada', universe: 'cały Wszechświat', bcg: 'galaktyka w centrum gromady', quasar: 'kwazar', nebula: 'mgławica', starcluster: 'gromada gwiazd', void: 'pustka kosmiczna' }[t.kind], planets: 0 };
-  const st = t.stars.map((k) => CATALOG.find((c) => c.key === k && (c.cat === 'star' || c.cat === 'exotic' || c.cat === 'bh'))).filter(Boolean);
+  const st = t.stars.map((k) => CATALOG.find((c) => c.key === k && (c.cat === 'star' || c.cat === 'near' || c.cat === 'exotic' || c.cat === 'bh'))).filter(Boolean);
   const pl = t.home ? 8 : t.stars.reduce((n, k) => n + planetsOf(k).length, 0) + (t.solo?.length || 0);
   const solo = (t.solo || []).map((id) => CATALOG.find((c) => c.id === id)).filter(Boolean);
   return { col: t.home ? '#ffcc66' : st[0]?.color || solo[0]?.color || '#fff', sub: t.home ? 'nasz dom' : solo.length ? 'planeta bez gwiazdy w katalogu' : st.map((s) => s.kind || (s.blackHole ? 'czarna dziura' : '')).filter((v, i, a) => v && a.indexOf(v) === i).join(', '), planets: pl, st };
 }
 function renderTripList() {
   const q = $('tripSearch').value.trim().toLowerCase();
-  const list = tripAll().filter((t) => (tripFilter === 'cosmic' ? t.cosmic : !t.cosmic && (tripFilter === 'stars' || tripMeta(t).planets > 0 && !t.home)) && (!q || t.name.toLowerCase().includes(q)));
+  const PC16 = 16 * PC_KM / TLY;
+  let list = tripAll().filter((t) => (tripFilter === 'cosmic' ? t.cosmic : tripFilter === 'near16' ? !t.cosmic && !t.home && t.ly <= PC16 : !t.cosmic && !t.near16 && (tripFilter === 'stars' || tripMeta(t).planets > 0 && !t.home)) && (!q || t.name.toLowerCase().includes(q)));
+  if (tripFilter === 'near16') list = list.sort((a, b) => a.ly - b.ly);
   $('tripList').innerHTML = list.map((t) => {
     const m = tripMeta(t);
     return `<button class="cat-row trip-row${t.id === tripSel ? ' active' : ''}" data-id="${t.id}"><span class="orb" style="background:${m.col}"></span><span class="cr-t"><b>${t.name}</b><small>${m.sub}${m.planets ? ` · ${m.planets} ${m.planets === 1 ? 'planeta' : m.planets < 5 ? 'planety' : 'planet'}` : ''}</small></span><span class="trip-d" data-d="${t.id}"></span></button>`;
@@ -4066,7 +5564,7 @@ function renderTripDetail() {
   const m = tripMeta(t), d = tripDistFrom(t), v = tripAutoSpeed ? autoCruise(d) : tripSpeedV;
   const lightY = len(tripPos(t)) / TLY, voyager = d / 17 / 3.15576e7;
   const active = trip && trip.t === t;
-  const members = t.cosmic ? '' : t.home ? '' : `<p class="trip-mem">${(t.solo || []).map((id) => `<b>${CATALOG.find((c) => c.id === id)?.name || ''}</b>`).join('<br>')}${t.stars.map((k) => { const s = CATALOG.find((c) => c.key === k && (c.cat === 'star' || c.cat === 'exotic' || c.cat === 'bh')); const pl = planetsOf(k); return s ? `<b>${s.name}</b>${pl.length ? ': ' + pl.map((p) => p.name.replace(s.name.split(' (')[0] + ' ', '')).join(', ') : ''}` : ''; }).join('<br>')}</p>`;
+  const members = t.cosmic ? '' : t.home ? '' : `<p class="trip-mem">${(t.solo || []).map((id) => `<b>${CATALOG.find((c) => c.id === id)?.name || ''}</b>`).join('<br>')}${t.stars.map((k) => { const s = CATALOG.find((c) => c.key === k && (c.cat === 'star' || c.cat === 'near' || c.cat === 'exotic' || c.cat === 'bh')); const pl = planetsOf(k); return s ? `<b>${s.name}</b>${s.cat === 'near' ? ` <span class="dim">${s.kind}${s.spect ? ' ' + s.spect : ''}</span>` : ''}${pl.length ? ': ' + pl.map((p) => p.name.replace(s.name.split(' (')[0] + ' ', '')).join(', ') : ''}` : ''; }).join('<br>')}</p>`;
   el.innerHTML = `<h4>${t.name}</h4><p class="hint">${t.note || ''}</p>${members}
     <table class="trip-facts">
       <tr><td>Odległość od Ciebie</td><td>${t.home && d < 200 * AU ? 'jesteś na miejscu' : fmtDist(d)}</td></tr>
@@ -4082,7 +5580,7 @@ function fmtEtaD(s) { return s < 60 ? Math.round(s) + ' s' : s < 3600 ? Math.rou
 function tripSelect(id) {
   const t = tripFind(id); if (!t) return;
   tripSel = id;
-  tripFilter = t.cosmic ? 'cosmic' : tripFilter === 'cosmic' ? 'stars' : tripFilter;
+  tripFilter = t.cosmic ? 'cosmic' : t.near16 ? 'near16' : tripFilter === 'cosmic' ? 'stars' : tripFilter;
   document.querySelectorAll('#tripFilter button').forEach((b) => b.classList.toggle('active', b.dataset.f === tripFilter));
   renderTripList(); renderTripDetail();
   $('tripList').querySelector('.active')?.scrollIntoView({ block: 'nearest' });
@@ -4248,7 +5746,7 @@ let inspTarget = null, inspOpen = false, inspHover = false, inspPinned = null, o
 const alive = (b) => b && sim.bodies.includes(b);
 const canDrag = (b) => b !== focus && (isPlaced(b) || selection.has(b));
 const kindOf2 = (b) => b.blackHole ? 'bh' : b.star ? 'star' : 'rock';
-const typeName = (b) => b.blackHole ? 'Czarna dziura' : b.star ? 'Gwiazda' : (TYPES[b.def.type] || 'Obiekt');
+const typeName = (b) => b.blackHole ? 'Czarna dziura' : b.star ? (b.def?.brownDwarf ? 'Brązowy karzeł' : b.def?.whiteDwarf ? 'Biały karzeł' : 'Gwiazda') : (TYPES[b.def.type] || 'Obiekt');
 const selList = () => [...selection].filter(alive);
 
 function clickSelect(b, additive) {
@@ -4323,9 +5821,9 @@ function openInspector() {
 }
 function closeInspector() { inspOpen = false; inspTarget = null; insp.classList.remove('show'); document.querySelector('#colorPop.show') && document.querySelector('#colorPop .cp-ok')?.click(); }
 
-function sliderRow(label, key, lo, hi, loTxt, hiTxt) {
+function sliderRow(label, key, lo, hi) {
   return `<div class="ins-f"><div class="ins-l"><span>${label}</span><em data-v="${key}"></em></div>
-    <div class="live"><span>${loTxt}</span><input type="range" data-live="${key}" min="${lo}" max="${hi}" step="0.002" value="0"><span>${hiTxt}</span><b></b></div></div>`;
+    <div class="live abs"><input type="range" data-live="${key}" min="${lo}" max="${hi}" step="0.001" value="${(lo + hi) / 2}"><b></b></div></div>`;
 }
 function buildInspector(list) {
   const one = list.length === 1 ? list[0] : null;
@@ -4337,22 +5835,23 @@ function buildInspector(list) {
       ${one ? `<button class="icon-btn" data-a="focus" title="Skup kamerę (dwuklik)">${icon('target')}</button>` : ''}
       <button class="icon-btn" data-a="close" title="Zamknij (Esc)">${icon('close')}</button></div>
     ${one ? '<div class="ins-stats"></div>' : ''}
-    ${sliderRow('Masa', 'mass', -2, 2, '÷100', '×100')}
-    ${one && !one.blackHole ? sliderRow('Promień', 'rad', -1, 1, '÷10', '×10') : ''}
-    ${sliderRow('Prędkość', 'vel', -0.602, 0.602, '÷4', '×4')}
+    ${sliderRow('Masa', 'mass', 10, 33)}
+    ${one && !one.blackHole ? sliderRow('Promień', 'rad', -2, 7) : ''}
+    ${sliderRow('Prędkość', 'vel', -2, 3.5)}
     <div class="chips"><button data-a="stop">Zatrzymaj</button><button data-a="rev">Odwróć</button><button data-a="circ">Orbita kołowa</button></div>
     ${one ? '<div class="ins-f"><div class="ins-l"><span>Kolor linii</span></div><div class="ins-color"></div></div>' : ''}
     <div class="ins-acts">
       ${one ? `<button class="icon-btn" data-a="dup" title="Duplikuj (Ctrl+D)">${icon('copy')}</button>` : ''}
       ${one && !one.star ? `<button class="icon-btn" data-a="star" title="Zapal jako gwiazdę">${icon('star')}</button>` : ''}
       ${!one || !one.blackHole ? `<button class="icon-btn" data-a="bh" title="Zapadnij w czarną dziurę">${icon('hole')}</button>` : ''}
+      ${one ? `<button class="icon-btn" data-a="more" title="Wszystkie właściwości: orbita, obrót, skład, temperatura, atmosfera">${icon('edit')}</button>` : ''}
       <span class="ins-hint">${one && canDrag(one) ? 'Przeciągnij obiekt, aby go przesunąć' : one && one === focus ? 'Obiekt w centrum kamery' : 'Przeciągnij, aby przesunąć'}</span>
       <button class="icon-btn danger" data-a="del" title="Usuń (Del)">${icon('trash')}</button>
     </div>`;
   const targets = () => selList();
-  liveSlider(insp.querySelector('[data-live=mass]'), list.length > 1 ? 'zmiana masy obiektów' : 'zmiana masy', LIVE_MASS, targets);
-  if (insp.querySelector('[data-live=rad]')) liveSlider(insp.querySelector('[data-live=rad]'), 'zmiana promienia', LIVE_RAD, targets);
-  liveSlider(insp.querySelector('[data-live=vel]'), 'zmiana prędkości', LIVE_VEL, targets);
+  liveSlider(insp.querySelector('[data-live=mass]'), list.length > 1 ? 'zmiana masy obiektów' : 'zmiana masy', LIVE_MASS, targets, ABS_MASS);
+  if (insp.querySelector('[data-live=rad]')) liveSlider(insp.querySelector('[data-live=rad]'), 'zmiana promienia', LIVE_RAD, targets, ABS_RAD);
+  liveSlider(insp.querySelector('[data-live=vel]'), 'zmiana prędkości', LIVE_VEL, targets, ABS_VEL);
   if (one) {
     const nm = insp.querySelector('.ins-name'); nm.value = one.name;
     nm.onchange = () => { const v = nm.value.trim(); if (v) { pushUndo('zmiana nazwy'); one.name = v; one.label.querySelector('span').textContent = v; buildList(); buildInfo(); } };
@@ -4363,6 +5862,7 @@ function buildInspector(list) {
     const a = btn.dataset.a, L = selList();
     if (a === 'close') clearSelection();
     else if (a === 'focus') setFocus(one);
+    else if (a === 'more') { setFocus(one); selectTab('obj'); clearSelection(); }
     else if (a === 'stop' || a === 'rev' || a === 'circ') editMany({ stop: 'zatrzymanie', rev: 'odwrócenie ruchu', circ: 'orbita kołowa' }[a], L, velOp(a));
     else if (a === 'del') deleteBodies(L);
     else if (a === 'dup') { const f = focus; focus = one; duplicateFocus(); const nb = focus; focus = alive(f) ? f : nb; buildInfo(); selection.clear(); selection.add(nb); openInspector(); }
@@ -4389,6 +5889,12 @@ function refreshInspector(force) {
   const set = (k, v) => { const el = insp.querySelector(`[data-v=${k}]`); if (el) el.textContent = v; };
   const tot = list.reduce((s, b) => s + sim.gm[b.index], 0);
   set('mass', fmtNum(tot / G) + ' kg' + (list.length > 1 ? ' łącznie' : ''));
+  { // slider positions follow the value (first selected body)
+    const b0 = one || list[0], i0 = b0.index, p0 = alive(b0.primary) ? b0.primary : null, act = document.activeElement;
+    const pos = (k, v) => { const e = insp.querySelector(`[data-live=${k}]`); if (e && e !== act && isFinite(v)) e.value = v; };
+    pos('mass', Math.log10(sim.gm[i0] / G)); pos('rad', Math.log10(sim.rad[i0]));
+    pos('vel', Math.log10(Math.max(len(p0 ? sub(sim.vel(i0), sim.vel(p0.index)) : sim.vel(i0)), 0.01)));
+  }
   if (one) {
     const i = one.index, p = alive(one.primary) ? one.primary : null;
     set('rad', fmtDist(sim.rad[i]));
@@ -4593,6 +6099,7 @@ function surfaceLocal(host, latD, lonD) {
 }
 // mesh frame -> simulation frame of a rotating body at time t
 function hostAxes(host, t) {
+  if (host.spin && !host.lockRot) { const { P, PM } = spinOrient(host, t); return { X: PM, Y: P, Z: cross(PM, P) }; }
   const f = frames[host.def.id];
   if (host.def.W0 === undefined || !f) return { X: [1, 0, 0], Y: [0, 0, 1], Z: [0, -1, 0] };
   const { P, PM } = rotationAt(host.def, f, daysSinceJ2000(t));
@@ -4893,17 +6400,112 @@ function updateCometFx(b, v) {
   const cd = camera.position.distanceTo(v.group.position);
   coma.material.opacity = Math.min(1, 0.15 + act) * THREE.MathUtils.smoothstep(cd, cs * 0.04, cs * 0.5);
 }
-const belts = { main: buildBelt('main', 9000), trojan: buildBelt('trojan', 2600), kuiper: buildBelt('kuiper', 14000) };
-for (const p of Object.values(belts)) scene.add(p);
+// ================================================================ belts and clouds of small particles
+// With WebGL2 float render targets every belt is a GPU swarm (swarm.js): Kepler orbits while nothing disturbs them,
+// direct integration under black holes, stars and passing planets when something does. Without them: fixed Kepler orbits.
+const BELTS = { main: [9000, 0.75, 0.45, 4.6], trojan: [2600, 0.75, 0.45, 5.6], kuiper: [14000, 2.0, 0.45, 210], oort: [36000, 0.85, 0.22, 2.0e5] }; // count, alpha, dim, outer edge (AU)
+swarmsOn = swarmSupported(renderer);
+for (const [k, [n, alpha, dim, rMax]] of Object.entries(BELTS)) {
+  belts[k] = swarmsOn ? new Swarm(renderer, { ...beltData(k, n), alpha, dim, rMax }) : { points: buildBelt(k, n) };
+  scene.add(belts[k].points);
+}
+const simDay = () => (simTime - Date.UTC(2000, 0, 1, 12)) / 86400000;
+function resetSwarms() {
+  if (!swarmsOn) return;
+  for (const w of Object.values(belts)) w.reset();
+  swState.host = null; swState.day = null; swState.last = null;
+}
+// The attractors for this frame, positions taken before the physics step: every massive body bound to the host with less
+// than 1% of its mass (planets) pulls only within a few Hill radii (the undisturbed belts already are their equilibrium
+// orbits); everything else (stars, black holes, unbound or heavy bodies) pulls everywhere, ranked by its tide on the host.
+function swarmPre() {
+  if (!swarmsOn) return null;
+  let host = swState.host;
+  if (!host || !sim.bodies.includes(host)) {
+    const sun = bodyById('sun');
+    if (sun && !swState.last) host = sun;
+    else if (swState.last) { // the host is gone (swallowed, merged): hand the swarms to whatever pulls hardest where it was
+      let best = null, bs = 0;
+      for (const b of sim.bodies) { if (b.track) continue; const s = sim.gm[b.index] / Math.max(1, len(sub(sim.pos(b.index), swState.last.pos))) ** 2; if (s > bs) { bs = s; best = b; } }
+      host = best;
+    } else host = null;
+    if (!host) return null;
+    if (swState.last && swState.day !== null && host !== swState.host) {
+      const L = swState.last, k = 86400 / AU;
+      const shift = scale(sub(L.pos, sim.pos(host.index)), 1 / AU), shiftV = scale(sub(L.vel, sim.vel(host.index)), k);
+      const at = swarmAttractors(host), d = swState.day;
+      for (const w of Object.values(belts)) w.step(d, d, sim.gm[host.index] / SW_GM, at.map((a) => ({ ...a, p0: a.p1 })), { force: true, shift, shiftV, gmHost0: L.gm / SW_GM });
+    }
+    swState.host = host;
+  }
+  const h = host.index, HP = sim.pos(h);
+  return { host, list: swarmPick(host).map((b) => ({ b, p0: scale(sub(sim.pos(b.index), HP), 1 / AU) })) };
+}
+function swarmPick(host) {
+  const h = host.index, GMH = sim.gm[h], HP = sim.pos(h), HV = sim.vel(h), loc = [], glob = [];
+  for (const b of sim.bodies) {
+    const i = b.index;
+    if (i === h || b.track || sim.ghost[i]) continue;
+    const gm = sim.gm[i];
+    if (!(gm > GMH * 1e-9)) continue;
+    const r = sub(sim.pos(i), HP), D = len(r), v = sub(sim.vel(i), HV);
+    if (gm < 0.01 * GMH && !b.star && !b.blackHole && dot(v, v) / 2 - (GMH + gm) / D < 0) loc.push([b, gm, D]);
+    else glob.push([b, gm / (D * D * D), D]);
+  }
+  loc.sort((a, b) => b[1] - a[1]);
+  const L = loc.slice(0, 8);
+  // a moon inside a planet's Hill sphere moves with the planet: it is not an intruder even when it is unbound from the host
+  const moon = ([b, , D]) => !b.star && !b.blackHole && sim.gm[b.index] < 0.01 * GMH && L.some(([p, gm, Dp]) => gm > sim.gm[b.index] && len(sub(sim.pos(b.index), sim.pos(p.index))) < Dp * Math.cbrt(gm / (3 * GMH)) && D > 0);
+  const G = glob.filter((x) => !moon(x)).sort((a, b) => b[1] - a[1]);
+  return [...G.slice(0, SW_MAXA - L.length), ...L].map((x) => x[0]);
+}
+function swarmAttractors(host, pre) {
+  const h = host.index, GMH = sim.gm[h], HP = sim.pos(h), out = [];
+  for (const { b, p0 } of pre?.list || swarmPick(host).map((b) => ({ b, p0: null }))) {
+    if (!sim.bodies.includes(b)) continue;
+    const i = b.index, gm = sim.gm[i], p1 = scale(sub(sim.pos(i), HP), 1 / AU);
+    const D = len(p1);
+    const local = gm < 0.01 * GMH && !b.star && !b.blackHole && !swGlobal(b, host);
+    const cap = (b.blackHole ? Math.max(sim.rad[i] * 2, b.capR || 0) : sim.rad[i]) / AU;
+    out.push({ p0: p0 || p1, p1, gm: gm / SW_GM, cap, hill: local ? D * Math.cbrt(gm / (3 * GMH)) : 0 });
+  }
+  return out;
+}
+function swGlobal(b, host) {
+  const i = b.index, h = host.index, D = len(sub(sim.pos(i), sim.pos(h))), v = sub(sim.vel(i), sim.vel(h));
+  return dot(v, v) / 2 - (sim.gm[h] + sim.gm[i]) / D >= 0;
+}
+function swarmPost(pre) {
+  if (!pre || !sim.bodies.includes(pre.host)) return;
+  const host = pre.host, h = host.index, day = simDay();
+  const at = swarmAttractors(host, pre);
+  if (swState.day === null) swState.day = day;
+  const fresh = Object.values(belts).some((w) => w.fresh);
+  if (day !== swState.day || fresh) {
+    const gmH = sim.gm[h] / SW_GM, maxSub = physBudget < 6 ? 32 : 64;
+    for (const [k, w] of Object.entries(belts)) {
+      // a belt is "disturbed" (and stays visible from farther away) once a global attractor's tide reaches its edge
+      if (!w.disturbed) for (const a of at) if (!a.hill) { const D = len(a.p1), R = w.rMax; if (D <= R * 1.05 || a.gm * (1 / (D - R) ** 2 - 1 / (D * D)) > 1e-3 * gmH / (R * R)) { w.disturbed = true; break; } }
+      void k;
+      w.step(swState.day, day, gmH, at, { maxSub });
+    }
+    swState.day = day;
+  }
+  swState.last = { pos: sim.pos(h), vel: sim.vel(h), gm: sim.gm[h] };
+}
 function updateBelts() {
-  const sun = bodyById('sun');
-  const days = (simTime - Date.UTC(2000, 0, 1, 12)) / 86400000;
-  for (const [k, p] of Object.entries(belts)) {
-    p.visible = !!sun && (k === 'kuiper' ? S.kuiper : S.belt) && daySky < 0.4 && len(sub(camAbsKm, sim.pos(sun.index))) < 3e12; // unresolved beyond a few light-months
+  const host = swarmsOn ? swState.host : bodyById('sun');
+  for (const [k, w] of Object.entries(belts)) {
+    const p = w.points, on = k === 'kuiper' ? S.kuiper : k === 'oort' ? S.oort : S.belt;
+    const reach = k === 'oort' ? 4e14 : w.disturbed ? 3e13 : 3e12; // unresolved beyond a few light-months (the Oort cloud: a few light-years)
+    p.visible = !!host && sim.bodies.includes(host) && on && daySky < 0.4 && len(sub(camAbsKm, sim.pos(host.index))) < reach;
     if (!p.visible) continue;
-    toThree(sub(sim.pos(sun.index), origin), p.position);
-    p.material.uniforms.uDays.value = days;
-    p.material.uniforms.uPx.value = renderer.getPixelRatio();
+    toThree(sub(sim.pos(host.index), origin), p.position);
+    const u = p.material.uniforms;
+    // seen from inside, the Oort cloud would only sprinkle false stars over the sky: it fades in once the camera is out among it
+    if (k === 'oort') { const c = len(sub(camAbsKm, sim.pos(host.index))) / AU; u.uAlpha.value = BELTS.oort[1] * THREE.MathUtils.smoothstep(c, 600, 4000); p.visible = u.uAlpha.value > 0.01; }
+    if (u.uDays) u.uDays.value = simDay();
+    u.uPx.value = renderer.getPixelRatio();
   }
 }
 restoreView();

@@ -6,8 +6,13 @@
 // Everything lives in the simulation frame (km, ecliptic J2000, Sun at the origin); units inside are light years.
 import * as THREE from 'three';
 import { extraCosmic } from './cosmos-data.js';
+import { coreTable, GalaxyCollider, colliderSupported, KPC_KM } from './collide.js';
 
 export const LY = 9.4607e12;
+// overall exposure of everything beyond the stars: toned down so galaxies, clusters and superclusters look like deep
+// photographs (bright, never blown-out cores; faint outskirts) instead of glowing balls; GLARE caps the total light
+// of a galaxy that is only a few pixels across
+const EXPOSE = 0.55, GLARE = 1.6, GLARE_A = 0.028;
 const EPS = 23.4392911 * Math.PI / 180;
 // galactic -> equatorial (transpose of the IAU equatorial -> galactic rotation)
 const RG = [[-0.0548755604, -0.8734370902, -0.4838350155], [0.4941094279, -0.4448296300, 0.7469822445], [-0.8676661490, -0.1980763734, 0.4559837762]];
@@ -49,6 +54,34 @@ function pointsMaterial({ dust = false, floor = 0.002, near = 0 } = {}) {
     blendSrc: THREE.ZeroFactor, blendDst: THREE.OneMinusSrcAlphaFactor,
     depthWrite: false, depthTest: false, transparent: true,
   });
+}
+// the same look, but each star's place read from the galaxy-collision state texture (ecliptic kpc)
+function statePointsMaterial(src) {
+  const dust = src.blending === THREE.CustomBlending;
+  const m = new THREE.ShaderMaterial({
+    uniforms: { tState: { value: null }, uOff: { value: new THREE.Vector3() }, uAlpha: { value: 0 }, uFocal: { value: 800 }, uPR: { value: 1 }, uUnit: { value: LY },
+      uFloor: { value: src.uniforms.uFloor.value }, uNear: { value: src.uniforms.uNear?.value || 0 } },
+    vertexShader: /* glsl */`
+      attribute vec3 color; attribute float size; attribute float idx; varying vec3 vC; varying float vA;
+      uniform sampler2D tState; uniform vec3 uOff; uniform float uAlpha, uFocal, uPR, uUnit, uFloor, uNear;
+      void main() {
+        int i = int(idx + 0.5);
+        vec3 e = (texelFetch(tState, ivec2(i % 1024, i / 1024), 0).xyz - uOff) * ${KPC_KM.toExponential()};
+        vec4 mv = modelViewMatrix * vec4(e.x, e.z, -e.y, 1.0);
+        gl_Position = projectionMatrix * mv;
+        float z = -mv.z;
+        float px = z > 0.0 ? size * uUnit * uFocal / z : 0.0;
+        gl_PointSize = clamp(px, 1.0, 64.0) * uPR;
+        vA = z > 0.0 ? uAlpha * clamp(px * px, uFloor, 1.0) : 0.0;
+        if (uNear > 0.0) vA *= 1.0 - smoothstep(uNear, uNear * 4.0, px);
+        vC = color;
+      }`,
+    fragmentShader: src.fragmentShader,
+    blending: src.blending, blendSrc: src.blendSrc, blendDst: src.blendDst,
+    depthWrite: false, depthTest: false, transparent: true,
+  });
+  m.userData.dust = dust;
+  return m;
 }
 function cloud(list, opts) {
   const n = list.length / 7, pos = new Float32Array(n * 3), col = new Float32Array(n * 3), size = new Float32Array(n);
@@ -141,9 +174,9 @@ function spiral(o) {
   for (let i = 0; i < o.n * 0.16; i++) {
     const a = gauss(R) * o.radius * (o.bar || 0.05) * 0.5, b = gauss(R) * o.radius * 0.035, z = gauss(R) * o.radius * 0.03;
     const ca = Math.cos(o.barAngle || 0), sa = Math.sin(o.barAngle || 0);
-    put(a * ca - b * sa, a * sa + b * ca, z, old, 0.9 + R() * 0.4, o.radius * 0.012);
+    put(a * ca - b * sa, a * sa + b * ca, z, old, 0.62 + R() * 0.3, o.radius * 0.012); // toned down: the centre no longer burns out
   }
-  for (let i = 0; i < o.n * 0.06; i++) { const r = Math.abs(gauss(R)) * o.radius * 0.06, t = R() * 2 * Math.PI, ph = Math.acos(2 * R() - 1); put(r * Math.sin(ph) * Math.cos(t), r * Math.sin(ph) * Math.sin(t), r * Math.cos(ph) * 0.7, old, 1.3, o.radius * 0.01); }
+  for (let i = 0; i < o.n * 0.06; i++) { const r = Math.abs(gauss(R)) * o.radius * 0.06, t = R() * 2 * Math.PI, ph = Math.acos(2 * R() - 1); put(r * Math.sin(ph) * Math.cos(t), r * Math.sin(ph) * Math.sin(t), r * Math.cos(ph) * 0.7, old, 0.9, o.radius * 0.01); }
   // disk: old stars smoothly, young stars along the arms
   for (let i = 0; i < o.n * 0.62; i++) {
     const r = Math.min(o.radius * 1.1, -rd * Math.log(1 - R() * 0.995) + o.radius * 0.04);
@@ -525,6 +558,51 @@ function tail(L, R, o) {
   }
 }
 // one galaxy of a given morphological type; r in light years
+// Laniakea as in the Tully et al. (2014) map: streams of galaxies (white flow lines) running down the valleys of the
+// gravity field into the Great Attractor, dense knots at the real member clusters, and the faint orange watershed
+// boundary beyond which galaxies flow elsewhere. Points come in the simulation's three.js frame (ly) around the
+// attractor, so the group is not turned on the sky.
+function laniakea(o) {
+  const R = rnd(o.seed), L = [], D = [];
+  const nodes = o.nodes; // [x, y, z, weight] relative to the centre, three.js frame, ly
+  const pull = (x, y, z) => { // flow direction: summed pull of the knots, softened
+    let vx = 0, vy = 0, vz = 0;
+    for (const [nx, ny, nz, w] of nodes) { const dx = nx - x, dy = ny - y, dz = nz - z, d2 = dx * dx + dy * dy + dz * dz + (o.radius * 0.06) ** 2, k = w / Math.pow(d2, 0.9); vx += dx * k; vy += dy * k; vz += dz * k; }
+    const l = Math.hypot(vx, vy, vz) || 1; return [vx / l, vy / l, vz / l];
+  };
+  // an irregular watershed: radius by direction from a few low harmonics
+  const waves = Array.from({ length: 7 }, () => { const u = 2 * R() - 1, t = R() * 6.283, q = Math.sqrt(1 - u * u); return [q * Math.cos(t), u, q * Math.sin(t), 0.08 + R() * 0.12]; });
+  const edge = (x, y, z) => { const l = Math.hypot(x, y, z) || 1; let r = 1; for (const [a, b, c, k] of waves) r += k * Math.sin(3 * (a * x + b * y + c * z) / l + k * 20); return o.radius * r; };
+  const sc = o.axes;
+  const inside = (x, y, z) => Math.hypot(x / sc[0], y / sc[1], z / sc[2]) < edge(x / sc[0], y / sc[1], z / sc[2]);
+  const white = [0.92, 0.95, 1.0], blue = [0.7, 0.82, 1.0], warm = [1.0, 0.86, 0.68];
+  // flow lines
+  for (let s = 0; s < o.lines; s++) {
+    let x, y, z, tries = 0;
+    do { const u = 2 * R() - 1, t = R() * 6.283, q = Math.sqrt(1 - u * u), r = o.radius * Math.cbrt(R()) * 1.3; x = q * Math.cos(t) * r * sc[0]; y = u * r * sc[1]; z = q * Math.sin(t) * r * sc[2]; } while (!inside(x, y, z) && ++tries < 30);
+    const step = o.radius * 0.012, k0 = 0.5 + R() * 0.5;
+    for (let i = 0; i < 260; i++) {
+      const [vx, vy, vz] = pull(x, y, z);
+      x += vx * step; y += vy * step; z += vz * step;
+      let nearest = Infinity; for (const [nx, ny, nz] of nodes) nearest = Math.min(nearest, Math.hypot(nx - x, ny - y, nz - z));
+      if (nearest < o.radius * 0.03) break;
+      const c = i % 3 ? white : blue, sp = o.radius * 0.0025;
+      L.push(x + gauss(R) * sp, y + gauss(R) * sp, z + gauss(R) * sp, c[0] * 0.7 * k0, c[1] * 0.7 * k0, c[2] * 0.7 * k0, o.radius * 0.0045);
+    }
+  }
+  // galaxies gathered in the knots (clusters) and along the streams
+  for (const [nx, ny, nz, w, r] of nodes) {
+    const m = Math.round(o.knot * Math.sqrt(w));
+    for (let i = 0; i < m; i++) { const rr = (r || o.radius * 0.02) * Math.abs(gauss(R)), p = sphPoint(R, rr); const c = R() < 0.6 ? warm : white; L.push(nx + p[0], ny + p[1], nz + p[2], c[0] * 0.55, c[1] * 0.55, c[2] * 0.55, o.radius * 0.005); }
+  }
+  // the watershed: a faint orange skin
+  for (let i = 0; i < o.skin; i++) {
+    const u = 2 * R() - 1, t = R() * 6.283, q = Math.sqrt(1 - u * u), d = [q * Math.cos(t), u, q * Math.sin(t)];
+    const r = edge(d[0], d[1], d[2]);
+    L.push(d[0] * r * sc[0], d[1] * r * sc[1], d[2] * r * sc[2], 1.0 * 0.3, 0.55 * 0.3, 0.22 * 0.3, o.radius * 0.006);
+  }
+  return { stars: L, dust: D };
+}
 function galaxyOfType(type, seed, r, n) {
   const R = rnd(seed), ph = R() * 6.28, hand = R() < 0.5 ? 1 : -1, dg = Math.PI / 180;
   switch (type) {
@@ -689,6 +767,109 @@ export function cosmicPos(c) {
   return eqPosKm(c[2], c[3], c[4]);
 }
 
+// ---------------------------------------------------------------- the universe in motion
+// Simulation time moves everything: the Milky Way and every disk galaxy turns (one turn of the Milky Way takes
+// ~220 million years), objects inside the Milky Way orbit its centre, Andromeda and Triangulum fall toward us,
+// galaxies near Laniakea drift toward the Great Attractor (~400 km/s), and beyond the Local Group space expands
+// with the scale factor of a flat Lambda-CDM universe (H0 67.4, Omega_m 0.315), so going back billions of years
+// the universe shrinks and going forward it grows. Positions stay heliocentric.
+const KMS_LY_YR = 3.3356e-6; // 1 km/s in light years per year
+const H0_YR = 67.4 / 3.0857e19 * 3.15576e7, OM = 0.315, OL = 0.685;
+const aOf = (tYr) => Math.cbrt(OM / OL) * Math.pow(Math.sinh(1.5 * Math.sqrt(OL) * H0_YR * tYr), 2 / 3);
+const AGE = Math.asinh(Math.sqrt(OL / OM)) / (1.5 * Math.sqrt(OL) * H0_YR); // 13.8 billion years
+export const MW_C = galDirSim([1, 0, 0]).map((x) => x * 26670 * LY); // Galactic centre from the Sun (km)
+export const MW_POLE = galDirSim([0, 0, 1]);
+const MW_VC = 230; // km/s, flat rotation curve
+const GA = eqPosKm(16.2333, -60.9, 2.2e8); // Great Attractor (Norma cluster)
+let T = 0, aRatio = 1, sunAng = 0;
+export const cosmicTime = { get years() { return T; }, get scale() { return aRatio; }, get age() { return AGE + T; } };
+export function setCosmicTime(years) {
+  T = years;
+  aRatio = Math.max(0.02, aOf(Math.max(AGE * 1e-4, AGE + T)) / aOf(AGE));
+  sunAng = -MW_VC * KMS_LY_YR * T / 26670; // the Milky Way turns clockwise seen from its north pole
+}
+// rotate v about a unit axis by angle a (Rodrigues)
+function rotAxis(v, k, a) {
+  const c = Math.cos(a), s = Math.sin(a), d = k[0] * v[0] + k[1] * v[1] + k[2] * v[2];
+  return [0, 1, 2].map((i) => v[i] * c + (k[(i + 1) % 3] * v[(i + 2) % 3] - k[(i + 2) % 3] * v[(i + 1) % 3]) * s + k[i] * d * (1 - c));
+}
+// where a point that belongs to the Milky Way (km from the Sun) is after T years: it orbits the centre at the
+// flat rotation speed, and so does the Sun, from whose place we look
+export function mwPointAt(p, own = true) {
+  const q = [p[0] - MW_C[0], p[1] - MW_C[1], p[2] - MW_C[2]];
+  const zc = q[0] * MW_POLE[0] + q[1] * MW_POLE[1] + q[2] * MW_POLE[2];
+  const r = Math.max(2000, Math.hypot(q[0] - zc * MW_POLE[0], q[1] - zc * MW_POLE[1], q[2] - zc * MW_POLE[2]) / LY);
+  const a = own ? -MW_VC * KMS_LY_YR * T / r : sunAng;
+  const qr = rotAxis(q, MW_POLE, a), c = rotAxis(MW_C, MW_POLE, sunAng);
+  return [qr[0] + c[0], qr[1] + c[1], qr[2] + c[2]];
+}
+const LOCAL = 5e6 * LY; // inside this the Local Group is bound: no expansion
+const FALLING = { m31: 110, m32: 110, m110: 110, m33: 90 }; // km/s toward us (Andromeda meets the Milky Way in ~4.5 billion years)
+export function movePos(p, id) {
+  if (!T) return p;
+  const d = Math.hypot(p[0], p[1], p[2]);
+  if (d < 1.5e5 * LY) return mwPointAt(p); // in the Milky Way
+  const lg = LG_PARENT[id] || id;
+  if (T > 0 && LG_IDS.includes(lg) && lg !== 'mw') { // the collision: the centre's own path, satellites carried along
+    const a = lgHelio(lg, T), b = lgHelio(lg, 0);
+    return [p[0] + a[0] - b[0], p[1] + a[1] - b[1], p[2] + a[2] - b[2]];
+  }
+  if (d < LOCAL) {
+    const v = FALLING[id] || 0; if (!v) return p;
+    const k = Math.max(0.002, 1 - v * KMS_LY_YR * T * LY / d); // straight in (stops at the centre)
+    return p.map((x) => x * k);
+  }
+  const out = p.map((x) => x * aRatio);
+  const g = [GA[0] - p[0], GA[1] - p[1], GA[2] - p[2]], gd = Math.hypot(...g);
+  if (d < 6e8 * LY && gd > 1e7 * LY) { // drift toward the Great Attractor, weaker far from it
+    const v = 400 * Math.min(1, 2e8 * LY / gd), m = Math.min(gd * 0.9, v * KMS_LY_YR * Math.abs(T) * LY) * Math.sign(T);
+    for (let i = 0; i < 3; i++) out[i] += g[i] / gd * m * aRatio;
+  }
+  return out;
+}
+// ---- the Local Group collides: centres move by gravity + dynamical friction (collide.js); used for T > 0
+// today's state: Andromeda 110 km/s toward us with ~30 km/s sideways (van der Marel et al. 2012, 2019, within the
+// errors), Triangulum on a bound orbit about Andromeda, the Magellanic Clouds with their measured galactocentric
+// velocities (Kallivayalil et al. 2013); halo masses 1.2e12 (Milky Way), 1.3e12, 2e11, 1.5e11, 2e10 solar masses
+const LG_IDS = ['mw', 'm31', 'm33', 'lmc', 'smc'];
+const LG_PARENT = { m32: 'm31', m110: 'm31' };
+let LGT = null;
+function lgTable() {
+  if (LGT) return LGT;
+  const kpc = (km) => km.map((x) => x / KPC_KM);
+  const P = { mw: kpc(MW_C) };
+  for (const id of LG_IDS.slice(1)) P[id] = kpc(cosmicPos(COSMIC.find((c) => c[0] === id)));
+  const unit = (v) => { const l = Math.hypot(...v); return v.map((x) => x / l); };
+  const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+  const sub = (a, b) => a.map((x, i) => x - b[i]);
+  const r31 = unit(sub(P.m31, P.mw)), t31 = unit(cross(r31, MW_POLE));
+  const v31 = r31.map((x, i) => -110 * x + 30 * t31[i]);
+  const r33 = sub(P.m33, P.m31), d33 = Math.hypot(...r33), u33 = unit(r33), t33 = unit(cross(u33, MW_POLE));
+  const vc33 = Math.sqrt(4.30091e-6 * 1.3e12 * d33) / (d33 + 25);
+  const v33 = v31.map((x, i) => x - 40 * u33[i] + 0.85 * vc33 * t33[i]);
+  const gal = (v) => galDirSim(v); // galactocentric (X toward the centre from the Sun, Y with rotation, Z north) -> ecliptic, km/s
+  const cores = [
+    { id: 'mw', M: 1.2e12, a: 20, rc: 20.6, p: P.mw, v: [0, 0, 0] },
+    { id: 'm31', M: 1.3e12, a: 25, rc: 37.8, p: P.m31, v: v31 },
+    { id: 'm33', M: 2.0e11, a: 12, rc: 12, p: P.m33, v: v33 },
+    { id: 'lmc', M: 1.5e11, a: 10, rc: 6.4, p: P.lmc, v: gal([-57, -226, 221]) },
+    { id: 'smc', M: 2.0e10, a: 4, rc: 3.6, p: P.smc, v: gal([19, -153, 153]) },
+  ];
+  LGT = { cores, ...coreTable(cores) };
+  return LGT;
+}
+const _c0 = [0, 0, 0], _c1 = [0, 0, 0];
+// heliocentric place (km) of a Local Group galaxy's centre after T years (T >= 0), with the Milky Way's centre where the Sun's orbit puts it
+function lgHelio(id, years) {
+  const t = lgTable(), i = LG_IDS.indexOf(id), myr = years / 1e6;
+  const mwc = rotAxis(MW_C, MW_POLE, -MW_VC * KMS_LY_YR * years / 26670);
+  t.at(i, myr, _c0); t.at(0, myr, _c1);
+  return [0, 1, 2].map((k) => mwc[k] + (_c0[k] - _c1[k]) * KPC_KM);
+}
+export const cosmicPosAt = (c) => movePos(cosmicPos(c), c[0]);
+// spin of a disk galaxy (radians after T years), its own pattern: one turn every ~200-300 million years
+export const spinAngle = (radiusLy, sign = -1) => sign * MW_VC * KMS_LY_YR * T / Math.max(2000, 0.45 * radiusLy);
+
 // ---------------------------------------------------------------- building the layers
 export function buildCosmos(labelsEl, onLabelClick) {
   const root = new THREE.Group(); root.renderOrder = -5;
@@ -709,6 +890,7 @@ export function buildCosmos(labelsEl, onLabelClick) {
   for (const arr of [mw.stars, mw.dust]) for (let i = 0; i < arr.length; i += 7) arr[i] += R0; // centre at (R0, 0, 0)
   const gMW = mk('mw', mw.stars, mw.dust, { floor: 0.002 });
   orient(gMW, galDirSim([1, 0, 0]), galDirSim([0, 0, 1]));
+  gMW.userData.q0 = gMW.quaternion.clone(); gMW.userData.mw = true;
 
   // Local Group galaxies: orientation from inclination and position angle on the sky
   const skyBasis = (raH, decD) => { // line of sight, north and east on the sky (equatorial)
@@ -730,7 +912,7 @@ export function buildCosmos(labelsEl, onLabelClick) {
     const gal = build();
     const g = mk(name, gal.stars, gal.dust, { floor: 0.004 });
     skyOrient(g, ent, incl, pa);
-    g.userData.pos = cosmicPos(ent);
+    g.userData.pos = g.userData.base = cosmicPos(ent); g.userData.q0 = g.quaternion.clone(); g.userData.id = c; g.userData.spinR = ent[6];
     return g;
   };
   place('m31', 'm31', () => spiral({ seed: 31, n: 90000, radius: 95000, arms: 2, pitch: 9 * Math.PI / 180, r0: 15000, phase: 0.6, hand: 1, armFrac: 0.45, thick: 1200, bar: 0.18, barAngle: 0.6, globulars: 250 }), 77, 38);
@@ -741,7 +923,7 @@ export function buildCosmos(labelsEl, onLabelClick) {
   // M32 and M110 beside Andromeda
   for (const [id, ra, dec, r] of [['m32', 0.7116, 40.8653, 3500], ['m110', 0.6731, 41.6853, 8000]]) {
     const g = mk('d_' + id, blob({ seed: id.length * 31 + r, n: 2500, radius: r, flat: 0.8, k: 0.8 }).stars, null, { floor: 0.004 });
-    g.userData.pos = eqPosKm(ra, dec, id === 'm32' ? 2490000 : 2690000);
+    g.userData.pos = g.userData.base = eqPosKm(ra, dec, id === 'm32' ? 2490000 : 2690000); g.userData.id = id;
   }
 
   // galaxies, quasars and nebulae you can fly to: each is built the first time the camera comes near (one per frame, nearest first)
@@ -794,6 +976,12 @@ export function buildCosmos(labelsEl, onLabelClick) {
     j0313: [() => quasar({ seed: 764, n: 16000, radius: 30000 }), 50, 0],
     earendel: [() => earlyGalaxy({ seed: 620, n: 9000, radius: 3000, clumps: 6, star: true }), 70, 120],
   };
+  { // Laniakea around the Great Attractor, with its real member clusters as knots
+    const lan = COSMIC.find((c) => c[0] === 'laniakea'), c0 = cosmicPos(lan), rel = (id, w, r) => { const c = COSMIC.find((x) => x[0] === id); if (!c) return null; const p = cosmicPos(c); return [(p[0] - c0[0]) / LY, (p[2] - c0[2]) / LY, -(p[1] - c0[1]) / LY, w, r]; };
+    const nodes = [rel('norma', 6, 1.2e7), rel('centaurus', 3, 9e6), rel('hydra', 2.5, 8e6), rel('virgo', 2.2, 7e6), rel('fornax', 1, 4e6), rel('pavo2', 1.6, 6e6), rel('hydracen', 1.5, 1.5e7), rel('pavoindus', 1.4, 1.5e7),
+      [-c0[0] / LY, -c0[2] / LY, c0[1] / LY, 0.5, 2e6]].filter(Boolean); // the Local Group, at the far edge
+    SPEC.laniakea = [() => laniakea({ seed: 2014, radius: 2.6e8, axes: [1.15, 0.8, 1.0], nodes, lines: 900, knot: 1400, skin: 16000 }), 0, 0, true];
+  }
   for (const c of COSMIC) {
     if (SPEC[c[0]]) continue;
     const sp = EXTRA.specs[c[0]] || (c[5] === 'cluster' && !['virgo', 'fornax', 'coma', 'shapley'].includes(c[0]) ? { kind: 'cluster', rich: Math.min(3, Math.max(1, c[6] / 3e6)) } : null);
@@ -801,7 +989,8 @@ export function buildCosmos(labelsEl, onLabelClick) {
   }
   // shuffle whole points so that drawing only the first part gives a fair thinned-out sample
   const shuffle7 = (a, R) => { const n = a.length / 7; for (let i = n - 1; i > 0; i--) { const j = Math.floor(R() * (i + 1)); for (let k = 0; k < 7; k++) { const t = a[i * 7 + k]; a[i * 7 + k] = a[j * 7 + k]; a[j * 7 + k] = t; } } };
-  const shows = COSMIC.filter((c) => SPEC[c[0]]).map((c) => ({ c, spec: SPEC[c[0]], g: null, pos: cosmicPos(c), size: c[5] === 'cluster' ? Math.max(c[6], 3e6) : c[6], neb: c[5] === 'nebula' || c[5] === 'starcluster', big: c[5] === 'super' || c[5] === 'void', clu: c[5] === 'cluster', a: 0, dist: Infinity }));
+  const shows = COSMIC.filter((c) => SPEC[c[0]]).map((c) => ({ c, spec: SPEC[c[0]], g: null, pos: cosmicPos(c), size: c[5] === 'cluster' ? Math.max(c[6], 3e6) : c[6], neb: c[5] === 'nebula' || c[5] === 'starcluster', big: c[5] === 'super' || c[5] === 'void', clu: c[5] === 'cluster', a: 0, dist: Infinity, spins: ['galaxy', 'dwarf'].includes(c[5]) }));
+  for (const s of shows) s.base = s.pos;
   const buildShow = (s) => {
     const gal = s.spec[0](), R = rnd(17);
     shuffle7(gal.stars, R); shuffle7(gal.dust, R);
@@ -809,7 +998,8 @@ export function buildCosmos(labelsEl, onLabelClick) {
     let ext = 0, ps = 0; const n = gal.stars.length / 7;
     for (let i = 0; i < gal.stars.length; i += 7 * 37) { ext = Math.max(ext, Math.hypot(gal.stars[i], gal.stars[i + 1], gal.stars[i + 2])); ps += gal.stars[i + 6]; }
     Object.assign(g.userData, { n, nd: gal.dust.length / 7, ps: ps / Math.ceil(n / 37), ext });
-    skyOrient(g, s.c, s.spec[1], s.spec[2]);
+    if (!s.spec[3]) skyOrient(g, s.c, s.spec[1], s.spec[2]); // spec[3]: points are already in the sim frame
+    g.userData.q0 = g.quaternion.clone();
     g.visible = false; root.add(g); s.g = g;
   };
 
@@ -903,13 +1093,45 @@ export function buildCosmos(labelsEl, onLabelClick) {
     el.style.display = 'none';
     el.addEventListener('pointerdown', (e) => { e.stopPropagation(); e.preventDefault(); if (e.ctrlKey || e.metaKey) { document.getElementById('view')?.dispatchEvent(new PointerEvent('pointerdown', e)); return; } onLabelClick?.(c[0]); }); // Ctrl: start turning the view even on a label
     labelsEl.appendChild(el);
-    return { c, el, pos: cosmicPos(c), show: shows.find((s) => s.c === c) };
+    const p0 = cosmicPos(c);
+    return { c, el, pos: p0, base: p0, show: shows.find((s) => s.c === c) };
   });
 
   const _p = new THREE.Vector3();
   let frameN = 0;
   // camAbs: camera position in km (sim frame); origin: the current floating origin (km)
+  const _zq = new THREE.Quaternion(), _zA = new THREE.Vector3(0, 0, 1), _cl = new THREE.Vector3();
+  let lastT = NaN;
+  // ---- Local Group collision on the GPU (built the first time time runs forward past today)
+  let collider = null, colliderFail = false, rendererRef = null;
+  function lgCollider() {
+    if (collider || colliderFail || !rendererRef) return collider;
+    try {
+      if (!colliderSupported(rendererRef)) { colliderFail = true; return null; }
+      const t = lgTable(), LYK = LY / KPC_KM;
+      const C = new THREE.Matrix4().set(1, 0, 0, 0, 0, 0, -1, 0, 0, 1, 0, 0, 0, 0, 0, 1); // three.js axes -> ecliptic
+      const SPECS = { mw: [52000, 230], m31: [95000, 250], m33: [30000, 120], lmc: [16000, 90], smc: [9000, 60] }; // radius (ly), flat rotation (km/s)
+      const gals = LG_IDS.map((id, i) => {
+        const g = layers[id], [R, vflat] = SPECS[id], q0 = g.userData.q0, cx = id === 'mw' ? 26670 : 0;
+        const toSim = C.clone().multiply(new THREE.Matrix4().makeRotationFromQuaternion(q0)).multiply(new THREE.Matrix4().makeScale(LYK, LYK, LYK)).multiply(new THREE.Matrix4().makeTranslation(-cx, 0, 0));
+        const ax = new THREE.Vector3(0, 0, 1).applyQuaternion(q0), axisV = new THREE.Vector3(ax.x, -ax.z, ax.y);
+        // the same rigid turning as the sky shows (the Milky Way exactly as the Sun goes round), in rad/Myr
+        const omega = id === 'mw' ? -MW_VC * KMS_LY_YR / 26670 * 1e6 : -vflat * KMS_LY_YR / (0.6 * R) * 1e6;
+        const c = t.cores[i];
+        return { id, core: i, parts: g.children.filter((o) => o.isPoints), toSim, axisV, omega, Rc: 1.3 * R * LYK, a: c.a, M: c.M, vflat };
+      });
+      collider = new GalaxyCollider(rendererRef, t, gals, statePointsMaterial);
+      root.add(collider.root);
+    } catch (e) { console.error('galaxy collisions off:', e); colliderFail = true; }
+    return collider;
+  }
   function update(camera, origin, camAbs, focalPx, pixelRatio, W, H) {
+    if (T !== lastT) { // the universe moved: new places for everything
+      lastT = T;
+      for (const s of shows) s.pos = movePos(s.base, s.c[0]);
+      for (const l of labels) l.pos = movePos(l.base, l.c[0]);
+      for (const g of Object.values(layers)) if (g.userData.base) g.userData.pos = movePos(g.userData.base, g.userData.id);
+    }
     const D = Math.hypot(...camAbs) / LY; // camera distance from the Sun, light years
     const ss = (a, b, x) => { const t = Math.min(1, Math.max(0, (Math.log(x) - Math.log(a)) / (Math.log(b) - Math.log(a)))); return t * t * (3 - 2 * t); };
     const vis = {
@@ -937,6 +1159,10 @@ export function buildCosmos(labelsEl, onLabelClick) {
       else if (s.g) s.g.visible = false;
     }
     if (want) buildShow(want);
+    // close to a galaxy, the superclusters and the web around it step back so the galaxy itself stands out
+    let nearGal = Infinity;
+    for (const s of shows) if (!s.big && !s.clu && !s.neb && s.a > 0.01) nearGal = Math.min(nearGal, s.dist / s.size);
+    const backdrop = 0.12 + 0.88 * ss(4, 80, nearGal);
     // with hundreds of objects, keep at most ~60 built: free the ones far out of sight (rebuilt if you come back)
     if (frameN++ % 30 === 0) {
       const built = shows.filter((s) => s.g);
@@ -949,34 +1175,54 @@ export function buildCosmos(labelsEl, onLabelClick) {
     root.visible = vis.mw + vis.lg + vis.web + vis.far + vis.mid > 0.001 || anyShow;
     if (!root.visible) { for (const l of labels) if (l.vis !== false) { l.el.style.display = 'none'; l.vis = false; } return { D, sky: 1 }; }
     const at = (obj, km) => { obj.position.set(km[0] - origin[0], km[2] - origin[2], -(km[1] - origin[1])); };
+    const coll = T > 0 ? lgCollider() : null;
+    if (collider) collider.root.visible = false;
+    if (coll) { coll.advance(T / 1e6); for (const x of coll.parts) x.pts.material.uniforms.uAlpha.value = 0; }
     for (const [name, g] of Object.entries(layers)) {
-      const a = vis[name] ?? vis.lg;
+      const a = (vis[name] ?? vis.lg) * (['web', 'gal', 'mid', 'galmid'].includes(name) ? backdrop : 1);
       g.visible = a > 0.002;
       if (!g.visible) continue;
       at(g, g.userData.pos || [0, 0, 0]);
-      g.scale.setScalar(LY);
-      const gain = name === 'mw' ? 0.42 : name === 'web' || name === 'far' || name === 'mid' ? 0.9 : name === 'gal' || name === 'galfar' || name === 'galmid' ? 0.8 : name === 'cmb' ? 1 : 0.6;
+      const expands = ['web', 'gal', 'mid', 'galmid', 'far', 'galfar'].includes(name);
+      g.scale.setScalar(LY * (expands ? aRatio : 1));
+      if (g.userData.mw) { // the Milky Way turns about its centre, with the Sun riding along
+        g.quaternion.copy(g.userData.q0).multiply(_zq.setFromAxisAngle(_zA, sunAng));
+        const c = rotAxis(MW_C, MW_POLE, sunAng);
+        at(g, c); _cl.set(26670 * LY, 0, 0).applyQuaternion(g.quaternion); g.position.sub(_cl);
+      } else if (g.userData.q0 && g.userData.spinR) g.quaternion.copy(g.userData.q0).multiply(_zq.setFromAxisAngle(_zA, spinAngle(g.userData.spinR)));
+      const gain = EXPOSE * (name === 'mw' ? 0.42 : name === 'web' || name === 'far' || name === 'mid' ? 0.9 : name === 'gal' || name === 'galfar' || name === 'galmid' ? 0.8 : name === 'cmb' ? 1 / EXPOSE : 0.6);
       // an unresolved galaxy must not add up to a blinding square: keep its total light about what its size on screen allows
       let k = 1;
       if (g.userData.n) {
         const dist = Math.max(1, g.position.distanceTo(camera.position)) / LY, f = focalPx / pixelRatio;
         const rpx = g.userData.ext * f / dist, ppx = g.userData.ps * f / dist;
         const sum = g.userData.n * Math.min(1, Math.max(name === 'mw' ? 0.002 : 0.004, ppx * ppx)) * 0.5 * gain;
-        k = Math.min(1, (3 + 0.05 * rpx * rpx) / Math.max(sum, 1e-9));
+        k = Math.min(1, (GLARE + GLARE_A * rpx * rpx) / Math.max(sum, 1e-9));
       }
       g.traverse((o) => { const u = o.material?.uniforms; if (!u) return; u.uAlpha.value = a * k * (o.material.blending === THREE.CustomBlending ? 1.6 : gain); if (u.uFocal) { u.uFocal.value = focalPx; u.uPR.value = pixelRatio; } });
+      if (coll && LG_IDS.includes(name)) { // its stars are drawn by the collision instead, with the same brightness
+        for (const x of coll.parts) if (x.g.id === name) { const u = x.pts.material.uniforms, v = x.src.material.uniforms; u.uAlpha.value = v.uAlpha.value; u.uFocal.value = v.uFocal.value; u.uPR.value = v.uPR.value; }
+        g.visible = false;
+      }
+    }
+    if (coll) {
+      coll.root.visible = true;
+      at(coll.root, rotAxis(MW_C, MW_POLE, sunAng)); // drawn about the Milky Way's centre, where the Sun's orbit has it
+      const off = lgTable().at(0, coll.t); // the stars' own moment (they may still be catching up after a jump)
+      for (const x of coll.parts) x.pts.material.uniforms.uOff.value.set(off[0], off[1], off[2]);
     }
     for (const s of shows) {
       const g = s.g; if (!g || s.a <= 0.002) continue;
       g.visible = true; at(g, s.pos); g.scale.setScalar(LY);
-      const gain = s.neb ? 0.8 : 0.6, f = focalPx / pixelRatio, dist = Math.max(1e-6, s.dist);
+      if (s.spins) g.quaternion.copy(g.userData.q0).multiply(_zq.setFromAxisAngle(_zA, spinAngle(s.c[6])));
+      const gain = EXPOSE * (s.neb ? 0.8 : 0.6), f = focalPx / pixelRatio, dist = Math.max(1e-6, s.dist);
       const rpx = g.userData.ext * f / dist, ppx = g.userData.ps * f / dist;
       // far away a galaxy is a few pixels: draw a thinned-out sample of its points
       const frac = Math.min(1, Math.max(0.05, (rpx / 150) ** 2)), cnt = Math.ceil(g.userData.n * frac);
       g.children[0].geometry.setDrawRange(0, cnt);
       if (g.children[1]) g.children[1].geometry.setDrawRange(0, Math.ceil(g.userData.nd * frac));
       const sum = cnt * Math.min(1, Math.max(0.004, ppx * ppx)) * 0.5 * gain;
-      const k = s.big || s.clu ? 1 : Math.min(1, (3 + 0.05 * rpx * rpx) / Math.max(sum, 1e-9)); // a supercluster is spread out: no glare to limit
+      const k = s.big || s.clu ? backdrop * 0.7 : Math.min(1, (GLARE + GLARE_A * rpx * rpx) / Math.max(sum, 1e-9)); // a supercluster is spread out: no glare to limit
       for (const o of g.children) { const u = o.material.uniforms; u.uAlpha.value = s.a * k * (o.material.blending === THREE.CustomBlending ? 1.6 : gain); u.uFocal.value = focalPx; u.uPR.value = pixelRatio; }
     }
     // labels
@@ -1011,7 +1257,7 @@ export function buildCosmos(labelsEl, onLabelClick) {
     }
     return { D, sky: 1 - ss(2500, 30000, D) };
   }
-  return { root, update, layers };
+  return { root, update, layers, shows, setRenderer: (r) => { rendererRef = r; }, get colliding() { return !!collider?.root.visible; }, get collider() { return collider; } };
 }
 
 // a word for the scale the camera is at

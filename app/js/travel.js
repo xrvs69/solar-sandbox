@@ -1,3 +1,5 @@
+import { NEAR16 } from './near16.js';
+
 // Nearby star systems you can travel to. Positions come from the HYG catalogue (equatorial x, y, z in parsecs,
 // as seen from the Sun) or, for stars too faint for it, from SIMBAD right ascension / declination / distance.
 // Stars and planets themselves are the entries of catalog.js (by key); binaries get a Keplerian orbit.
@@ -123,5 +125,27 @@ export const SYSTEMS = RAW.map(([id, name, p, stars, bin, tag, note, group, solo
   const pos = eqToEclKm(...xyz);
   return { id, name, pos, stars, bin, tag, note, group: group || id, solo: solo || null, ly: Math.hypot(...pos) / LY_KM };
 });
+// Every other star within 16 pc (near16.js, HYG v3.8 + brown dwarfs): one travel target per system, unless the
+// hand-made list above already has it. Components keep their real offsets; a close pair (under 3000 AU, or with no
+// measured separation) gets a Keplerian orbit instead.
+{
+  const groups = new Map();
+  for (const r of NEAR16) { if (!groups.has(r[1])) groups.set(r[1], []); groups.get(r[1]).push(r); }
+  const known = SYSTEMS.map((s) => s.pos);
+  for (const [g, rows] of groups) {
+    rows.sort((a, b) => b[10] - a[10]); // heaviest first
+    const P = rows.map((r) => eqToEclKm(r[3], r[4], r[5]));
+    if (P.some((p) => known.some((k) => Math.hypot(p[0] - k[0], p[1] - k[1], p[2] - k[2]) < 0.03 * PC_KM))) continue;
+    const pos = P[0], AU_KM = 1.495978707e8;
+    const sep = rows.length === 2 ? Math.hypot(...P[1].map((v, k) => v - pos[k])) / AU_KM : 0;
+    const bin = rows.length === 2 && sep < 3000 ? { a: sep > 2 ? sep : 30, e: 0.3 } : null;
+    const starPos = bin ? null : P.map((p, k) => k && Math.hypot(...p.map((v, j) => v - pos[j])) < 2 * AU_KM ? [k * 40 * AU_KM, 0, 0] : p.map((v, j) => v - pos[j]));
+    const kinds = [...new Set(rows.map((r) => r[7]))].join(', ');
+    const note = rows.length > 1 ? `Układ ${rows.length} ${rows.length < 5 ? 'obiekty' : 'obiektów'}: ${rows.map((r) => r[2]).join(', ')}.` : `${rows[0][7][0].toUpperCase() + rows[0][7].slice(1)}${rows[0][6] ? ', typ widmowy ' + rows[0][6] : ''}.`;
+    SYSTEMS.push({ id: 'n16:' + g, name: rows[0][2], pos, stars: rows.map((r) => 'n16_' + r[0]), bin, starPos, tag: 'near16', near16: true, kinds,
+      note: note + (rows[0][11] ? ` (${rows[0][11]})` : ''), group: 'n16:' + g, solo: null, ly: Math.hypot(...pos) / LY_KM });
+  }
+}
+
 // our own system: a target for the way home
 export const HOME = { id: 'sol', name: 'Układ Słoneczny', home: true, pos: [0, 0, 0], stars: ['sun'], tag: 'home', note: 'Powrót do domu.', ly: 0 };

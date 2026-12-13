@@ -352,10 +352,49 @@ export function sunMaterial(map, tint = new THREE.Color(1, 1, 1), boost = 4.0, t
   });
 }
 
+// Brown dwarf: a failed star, a banded gas ball glowing by its own heat. Cloud bands (map) seen in thermal light:
+// L dwarfs a dull red-orange, T dwarfs dim magenta-red (methane eats the near-infrared), Y dwarfs barely glow.
+export function brownDwarfMaterial(map, teff) {
+  if (map) map.wrapS = THREE.RepeatWrapping;
+  const glow = THREE.MathUtils.clamp((teff - 250) / 1700, 0.06, 1); // 2000 K L dwarf -> 1, 400 K Y dwarf -> ~0.1
+  const col = teff > 1300 ? new THREE.Color(1.0, 0.36, 0.14) : teff > 550 ? new THREE.Color(0.8, 0.16, 0.3) : new THREE.Color(0.5, 0.12, 0.2);
+  const m = new THREE.ShaderMaterial({
+    uniforms: { uMap: { value: map }, uCol: { value: col }, uGlow: { value: 0.22 + 1.25 * glow }, uTime: { value: 0 } },
+    vertexShader: /* glsl */`
+      #include <common>
+      #include <logdepthbuf_pars_vertex>
+      varying vec2 vUv; varying vec3 vN; varying vec3 vV;
+      void main() {
+        vUv = uv;
+        vec4 mv = modelViewMatrix * vec4(position, 1.0);
+        vN = normalize(normalMatrix * normal); vV = normalize(-mv.xyz);
+        gl_Position = projectionMatrix * mv;
+        #include <logdepthbuf_vertex>
+      }`,
+    fragmentShader: /* glsl */`
+      #include <common>
+      #include <logdepthbuf_pars_fragment>
+      uniform sampler2D uMap; uniform vec3 uCol; uniform float uGlow, uTime;
+      varying vec2 vUv; varying vec3 vN; varying vec3 vV;
+      void main() {
+        #include <logdepthbuf_fragment>
+        vec3 c = texture2D(uMap, vUv + vec2(uTime * 0.0009, 0.0)).rgb;
+        float l = dot(c, vec3(0.299, 0.587, 0.114));
+        float mu = clamp(dot(vN, vV), 0.0, 1.0);
+        float limb = 0.35 + 0.65 * pow(mu, 0.6);                 // deeper, cooler layers at the limb
+        // thin clouds let heat out (bright), thick bands hold it in (dark)
+        vec3 col = uCol * mix(0.45, 1.25, smoothstep(0.15, 0.8, l)) * mix(vec3(1.0), c / max(l, 0.05), 0.35);
+        gl_FragColor = vec4(col * limb * uGlow, 1.0);
+      }`,
+  });
+  m.map = map; // for disposal (visuals.js releases procedural maps by material.map)
+  return m;
+}
+
 // ---------------------------------------------------------------- black hole accretion disk
 export function diskMaterial() {
   return new THREE.ShaderMaterial({
-    uniforms: { uTime: { value: 0 }, uIn: { value: 3 }, uOut: { value: 14 } },
+    uniforms: { uTime: { value: 0 }, uIn: { value: 3 }, uOut: { value: 14 }, uAct: { value: 1 } },
     vertexShader: /* glsl */`
       #include <common>
       #include <logdepthbuf_pars_vertex>
@@ -370,7 +409,7 @@ export function diskMaterial() {
     fragmentShader: /* glsl */`
       #include <common>
       #include <logdepthbuf_pars_fragment>
-      uniform float uTime, uIn, uOut; varying vec2 vP; varying vec3 vView;
+      uniform float uTime, uIn, uOut, uAct; varying vec2 vP; varying vec3 vView;
       float hash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
       float noise(vec2 p) { vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
         return mix(mix(hash(i), hash(i + vec2(1, 0)), f.x), mix(hash(i + vec2(0, 1)), hash(i + vec2(1, 1)), f.x), f.y); }
@@ -388,7 +427,7 @@ export function diskMaterial() {
         vec3 vel = normalize(vec3(-vP.y, vP.x, 0.0));
         float beam = 1.0 + 0.7 * sin(ang);
         float a = smoothstep(0.0, 0.08, x) * (1.0 - smoothstep(0.7, 1.0, x));
-        gl_FragColor = vec4(col * (0.4 + n) * temp * beam * 9.0 * a, 1.0);
+        gl_FragColor = vec4(col * (0.4 + n) * temp * beam * 9.0 * a * uAct, 1.0); // uAct: how much the hole is eating now
       }`,
     blending: THREE.AdditiveBlending, transparent: true, depthWrite: false, side: THREE.DoubleSide,
   });
@@ -407,33 +446,16 @@ function bvToRgb(bv) {
   return c;
 }
 
-// Star field from the HYG catalogue: [direction x, y, z (three.js frame), magnitude, B-V, distance pc] per star.
-// The directions are seen from the Sun; uObs (the observer's offset from the Sun in parsecs) moves every star
-// to where it really appears from elsewhere, so the constellations shift and stars brighten as you travel.
-export async function buildStars(url) {
-  const buf = await (await fetch(url)).arrayBuffer();
-  const f = new Float32Array(buf);
-  const n = f.length / 6;
-  const pos = new Float32Array(n * 3), col = new Float32Array(n * 3), mag = new Float32Array(n), dist = new Float32Array(n);
-  for (let i = 0; i < n; i++) {
-    pos.set([f[i * 6], f[i * 6 + 1], f[i * 6 + 2]], i * 3);
-    mag[i] = f[i * 6 + 3];
-    const c = bvToRgb(f[i * 6 + 4]);
-    col.set([c.r, c.g, c.b], i * 3);
-    dist[i] = f[i * 6 + 5];
-  }
-  const g = new THREE.BufferGeometry();
-  g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
-  g.setAttribute('color', new THREE.BufferAttribute(col, 3));
-  g.setAttribute('mag', new THREE.BufferAttribute(mag, 1));
-  g.setAttribute('dist', new THREE.BufferAttribute(dist, 1));
-  const m = new THREE.ShaderMaterial({
-    uniforms: { uScale: { value: 1 }, uBright: { value: 1 }, uPR: { value: 1 }, uObs: { value: new THREE.Vector3() } },
+// Point-star material shared by the HYG field and the planets seen in the sky (render/sky.js): a magnitude m maps
+// to the same size and brightness everywhere, so Venus and Sirius compare as they do in the real sky.
+export function starMaterial() {
+  return new THREE.ShaderMaterial({
+    uniforms: { uScale: { value: 1 }, uBright: { value: 1 }, uPR: { value: 1 }, uObs: { value: new THREE.Vector3() }, uYr: { value: 0 } },
     vertexShader: /* glsl */`
-      attribute float mag, dist; attribute vec3 color; varying vec3 vC; varying float vI;
-      uniform float uScale, uBright, uPR; uniform vec3 uObs;
+      attribute float mag, dist; attribute vec3 color, vel; varying vec3 vC; varying float vI;
+      uniform float uScale, uBright, uPR, uYr; uniform vec3 uObs;
       void main() {
-        vec3 p = position * dist - uObs;
+        vec3 p = position * dist + vel * uYr - uObs; // vel: the star's own motion, parsecs per year
         float d = max(length(p), 1e-6);
         vec3 dir = p / d;
         float m = mag + 5.0 * log(d / dist) / log(10.0);
@@ -456,6 +478,32 @@ export async function buildStars(url) {
       }`,
     blending: THREE.AdditiveBlending, depthWrite: false, transparent: true,
   });
+}
+
+// Star field from the HYG catalogue: [direction x, y, z (three.js frame), magnitude, B-V, distance pc] per star.
+// The directions are seen from the Sun; uObs (the observer's offset from the Sun in parsecs) moves every star
+// to where it really appears from elsewhere, so the constellations shift and stars brighten as you travel.
+export async function buildStars(url, velUrl) {
+  const buf = await (await fetch(url)).arrayBuffer();
+  const vbuf = velUrl ? await fetch(velUrl).then((r) => (r.ok ? r.arrayBuffer() : null)).catch(() => null) : null;
+  const f = new Float32Array(buf);
+  const n = f.length / 6;
+  const pos = new Float32Array(n * 3), col = new Float32Array(n * 3), mag = new Float32Array(n), dist = new Float32Array(n);
+  for (let i = 0; i < n; i++) {
+    pos.set([f[i * 6], f[i * 6 + 1], f[i * 6 + 2]], i * 3);
+    mag[i] = f[i * 6 + 3];
+    const c = bvToRgb(f[i * 6 + 4]);
+    col.set([c.r, c.g, c.b], i * 3);
+    dist[i] = f[i * 6 + 5];
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+  g.setAttribute('color', new THREE.BufferAttribute(col, 3));
+  g.setAttribute('mag', new THREE.BufferAttribute(mag, 1));
+  g.setAttribute('dist', new THREE.BufferAttribute(dist, 1));
+  const vel = vbuf && vbuf.byteLength === n * 12 ? new Float32Array(vbuf) : new Float32Array(n * 3);
+  g.setAttribute('vel', new THREE.BufferAttribute(vel, 3));
+  const m = starMaterial();
   const pts = new THREE.Points(g, m);
   pts.frustumCulled = false;
   return pts;

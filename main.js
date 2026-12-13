@@ -1,4 +1,7 @@
-const { app, BrowserWindow, protocol, net, Menu, ipcMain, nativeImage, screen, session } = require('electron');
+const { app, BrowserWindow, protocol, net, Menu, ipcMain, nativeImage, screen, session, shell } = require('electron');
+// Chrome's user agent without the Electron and app tokens (set before any window opens)
+const CHROME_UA = app.userAgentFallback.replace(/\s(Electron|solar[\w-]*|Solar Sandbox)\/\S+/gi, '');
+app.userAgentFallback = CHROME_UA;
 const path = require('path');
 const fs = require('fs');
 const { pathToFileURL } = require('url');
@@ -57,7 +60,7 @@ function createWindow() {
     titleBarStyle: 'hidden',
     titleBarOverlay: { color: '#0a0d15', symbolColor: '#c9d3e3', height: 36 },
     show: false,
-    webPreferences: { contextIsolation: true, sandbox: true, preload: path.join(__dirname, 'preload.js') },
+    webPreferences: { contextIsolation: true, sandbox: true, preload: path.join(__dirname, 'preload.js'), webviewTag: true },
   });
   win.once('ready-to-show', () => {
     if (!ws || ws.maximized || !sb) win.maximize();
@@ -66,14 +69,69 @@ function createWindow() {
   });
   for (const ev of ['resize', 'move', 'maximize', 'unmaximize', 'enter-full-screen', 'leave-full-screen']) win.on(ev, () => { saveWindowState(); writePrefsSoon(); });
   win.on('close', () => { saveWindowState(); writePrefsNow(); try { session.defaultSession.flushStorageData(); } catch { /* ignore */ } });
+  // live video (ISS camera, YouTube): the player refuses to start without a web Referer (error 153), and the app page
+  // has the solar:// origin, so YouTube requests get one; links that open a new window go to the system browser
+  session.defaultSession.webRequest.onBeforeSendHeaders({ urls: ['*://*.youtube.com/*', '*://*.youtube-nocookie.com/*', '*://*.googlevideo.com/*', '*://*.ytimg.com/*'] }, (d, cb) => {
+    const h = d.requestHeaders;
+    if (!h.Referer || !/^https?:/.test(h.Referer)) h.Referer = 'https://solar-sandbox.app/';
+    cb({ requestHeaders: h });
+  });
+  // the ISS camera's own session (webview partition): a plain Chrome user agent (YouTube serves a broken page to
+  // "Electron/..." agents) and the same Referer rule
+  const camSes = session.fromPartition('persist:isscam');
+  camSes.setUserAgent(CHROME_UA);
+  camSes.webRequest.onBeforeSendHeaders({ urls: ['*://*.youtube.com/*', '*://*.googlevideo.com/*', '*://*.ytimg.com/*'] }, (d, cb) => {
+    const h = d.requestHeaders; h['User-Agent'] = CHROME_UA;
+    if (!h.Referer || !/^https?:/.test(h.Referer)) h.Referer = 'https://www.youtube.com/';
+    cb({ requestHeaders: h });
+  });
+  // no adverts in the camera window: ad servers and YouTube's ad endpoints are refused for this session only
+  const AD = /(^|\.)(doubleclick\.net|googlesyndication\.com|googleadservices\.com|google-analytics\.com|imasdk\.googleapis\.com)$/;
+  camSes.webRequest.onBeforeRequest((d, cb) => {
+    let u; try { u = new URL(d.url); } catch { return cb({}); }
+    const ad = AD.test(u.hostname) || (/youtube\.com$/.test(u.hostname) && /^\/(pagead|api\/stats\/ads|ptracking|get_midroll_info)/.test(u.pathname));
+    cb({ cancel: ad });
+  });
+  camSes.setPermissionRequestHandler((_wc, perm, cb) => cb(perm === 'fullscreen' || perm === 'media'));
+  win.webContents.setWindowOpenHandler(({ url }) => { if (/^https:\/\//.test(url)) shell.openExternal(url); return { action: 'deny' }; });
+  // the only <webview> is the ISS live camera: no preload, no Node, sandboxed, and only YouTube pages
+  win.webContents.on('will-attach-webview', (e, prefs, params) => {
+    delete prefs.preload; prefs.nodeIntegration = false; prefs.contextIsolation = true; prefs.sandbox = true;
+    if (!/^https:\/\/(www\.|m\.)?youtube(-nocookie)?\.com\//.test(params.src || '')) e.preventDefault();
+  });
   win.loadURL('solar://app/index.html');
   win.webContents.on('before-input-event', (e, input) => {
     if (input.type !== 'keyDown') return;
     if (input.key === 'F12') win.webContents.toggleDevTools();
-    if (input.key === 'F11') { win.setFullScreen(!win.isFullScreen()); e.preventDefault(); }
   });
 }
 
+// links clicked inside the ISS camera open in the system browser
+app.on('web-contents-created', (_e, wc) => {
+  if (wc.getType() === 'webview') wc.setWindowOpenHandler(({ url }) => { if (/^https:\/\//.test(url)) shell.openExternal(url); return { action: 'deny' }; });
+});
+
+// the id of NASA's 24/7 ISS stream, read from NASA's channel (it changes whenever NASA restarts the stream)
+let issId = null, issAt = 0;
+ipcMain.handle('iss:resolve', async () => {
+  if (issId && Date.now() - issAt < 3600e3) return issId;
+  for (const url of ['https://www.youtube.com/@NASA/streams', 'https://www.youtube.com/@NASA/live']) {
+    try {
+      const r = await net.fetch(url, { headers: { 'User-Agent': CHROME_UA, 'Accept-Language': 'en-US,en;q=0.8', Cookie: 'SOCS=CAI; CONSENT=YES+' } });
+      if (!r.ok) continue;
+      const html = await r.text();
+      // a video whose title names the space station and that is live now
+      const re = /"videoId":"([\w-]{11})"/g; let m;
+      while ((m = re.exec(html))) {
+        const near = html.slice(m.index, m.index + 3000);
+        if (/International Space Station/i.test(near) && /(BADGE_STYLE_TYPE_LIVE_NOW|"isLive":true|watching)/.test(near)) { issId = m[1]; issAt = Date.now(); return issId; }
+      }
+      const canon = html.match(/<link rel="canonical" href="https:\/\/www\.youtube\.com\/watch\?v=([\w-]{11})"/);
+      if (canon && /International Space Station/i.test(html.slice(0, 200000))) { issId = canon[1]; issAt = Date.now(); return issId; }
+    } catch { /* offline: the channel page then */ }
+  }
+  return null;
+});
 ipcMain.handle('hd:status', () => {
   try { return fs.readdirSync(HD_DIR()).filter((f) => !f.endsWith('.part')); } catch { return []; }
 });

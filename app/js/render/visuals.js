@@ -1,6 +1,6 @@
 // Meshes and materials for bodies
 import * as THREE from 'three';
-import { patchPlanetMaterial, patchCraftMaterial, atmosphereMaterial, sunMaterial, diskMaterial } from './materials.js';
+import { patchPlanetMaterial, patchCraftMaterial, atmosphereMaterial, sunMaterial, diskMaterial, brownDwarfMaterial } from './materials.js';
 import { buildProbeModel } from '../probes.js';
 import { SHAPES, randomShape, shapeGeometry } from './shapes.js';
 import { renderSurface, recipeFromPalette, surfaceGPU } from './surface.js';
@@ -212,9 +212,14 @@ export function buildVisual(b, quality) {
     const map = !def.texture && starSurface() ? starSurface((t) => { if (v.mesh?.material?.uniforms?.uMap) v.mesh.material.uniforms.uMap.value = t; }) : loadTex(texUrl(def.texture || 'textures/2k_sun.jpg', def.hd));
     const tint = def.id === 'sun' ? new THREE.Color(1.0, 0.82, 0.62) : def.teff ? tempTint(def.teff) : starTint(b.GM);
     const boost = def.teff && def.id !== 'sun' ? (def.teff < 3600 ? 0.55 : def.teff < 5000 ? 0.85 : def.teff < 7000 ? 1.1 : 1.25) : 1.25; // cool stars dimmer so tone mapping keeps their colour
-    v.mesh = new THREE.Mesh(SPHERE_HI, sunMaterial(map, tint, boost, def.teff ? 1 : 0));
+    if (def.brownDwarf) { // banded, self-glowing gas ball instead of a photosphere
+      const T = def.teff || 900, pal = T > 1300 ? { base: '#7a3420', light: '#c0663a', dark: '#3a1208', bands: 1 } : T > 550 ? { base: '#5a2440', light: '#8e4a66', dark: '#22091a', bands: 1 } : { base: '#3a2030', light: '#62404f', dark: '#150811', bands: 0.8 };
+      v.mesh = new THREE.Mesh(SPHERE_HI, brownDwarfMaterial(procTex(b.id, pal, 2048), T));
+      if (map?.userData?.procKey) releaseProcTex(map);
+    } else v.mesh = new THREE.Mesh(SPHERE_HI, sunMaterial(map, tint, boost, def.teff ? 1 : 0));
     const gm = new THREE.SpriteMaterial({ map: glowTexture(), blending: THREE.AdditiveBlending, depthWrite: false, transparent: true, color: tint.clone().multiplyScalar(1.3 * boost / 1.25) });
     v.glow = new THREE.Sprite(gm);
+    if (def.brownDwarf) gm.color.multiplyScalar(0.3); // a faint heat haze, not a stellar glare
     group.add(v.glow);
     // not a scene light: a fixed pool of lights in app.js goes to the brightest stars, so a new star never
     // changes the light count (that would recompile every lit material and freeze the app for a moment)
