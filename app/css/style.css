@@ -758,3 +758,17 @@ body.hide-ui #rightToggle { display: none; }
 .tabs.itabs button { flex: 1 1 auto; padding-left: 4px; padding-right: 4px; }
 [data-pane=obj] .sub > h4:first-child, [data-pane=obj] .sub > .hint:first-child + h4 { border-top: 0; padding-top: 0; margin-top: var(--s1); }
 #rightToggle { width: 22px; height: 64px; color: var(--text); border-color: var(--line-2); }
+
+/* live camera window (ISS) */
+#camWin { display: none; left: 260px; top: 60px; width: 520px; min-width: 320px; resize: horizontal; overflow: hidden; z-index: 30; flex-direction: column; }
+#camWin.show { display: flex; }
+.cw-head { display: flex; align-items: center; gap: var(--s2); padding: var(--s2) var(--s2) var(--s2) var(--s3); cursor: grab; user-select: none; }
+.cw-head b { font-size: var(--fs-md); }
+.cw-head .dim { flex: 1; font-size: var(--fs-sm); }
+.cw-head .icon-btn { width: var(--h-sm); height: var(--h-sm); }
+.cw-live { height: 18px; line-height: 18px; padding: 0 6px; border-radius: 4px; font-size: 10px; font-weight: 700; letter-spacing: .08em; color: #fff; background: #d6303a; }
+.cw-video { position: relative; aspect-ratio: 16 / 9; background: #000; }
+.cw-video iframe { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; }
+.cw-foot { padding: var(--s2) var(--s3); font-size: var(--fs-xs); line-height: 1.4; }
+.cam-btn { display: flex; align-items: center; justify-content: center; gap: var(--s2); }
+.cam-btn .ico { width: 16px; height: 16px; }

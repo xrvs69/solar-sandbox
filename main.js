@@ -1,4 +1,4 @@
-const { app, BrowserWindow, protocol, net, Menu, ipcMain, nativeImage, screen, session } = require('electron');
+const { app, BrowserWindow, protocol, net, Menu, ipcMain, nativeImage, screen, session, shell } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const { pathToFileURL } = require('url');
@@ -66,6 +66,14 @@ function createWindow() {
   });
   for (const ev of ['resize', 'move', 'maximize', 'unmaximize', 'enter-full-screen', 'leave-full-screen']) win.on(ev, () => { saveWindowState(); writePrefsSoon(); });
   win.on('close', () => { saveWindowState(); writePrefsNow(); try { session.defaultSession.flushStorageData(); } catch { /* ignore */ } });
+  // live video (ISS camera, YouTube): the player refuses to start without a web Referer (error 153), and the app page
+  // has the solar:// origin, so YouTube requests get one; links that open a new window go to the system browser
+  session.defaultSession.webRequest.onBeforeSendHeaders({ urls: ['*://*.youtube.com/*', '*://*.youtube-nocookie.com/*', '*://*.googlevideo.com/*', '*://*.ytimg.com/*'] }, (d, cb) => {
+    const h = d.requestHeaders;
+    if (!h.Referer || !/^https?:/.test(h.Referer)) h.Referer = 'https://solar-sandbox.app/';
+    cb({ requestHeaders: h });
+  });
+  win.webContents.setWindowOpenHandler(({ url }) => { if (/^https:\/\//.test(url)) shell.openExternal(url); return { action: 'deny' }; });
   win.loadURL('solar://app/index.html');
   win.webContents.on('before-input-event', (e, input) => {
     if (input.type !== 'keyDown') return;

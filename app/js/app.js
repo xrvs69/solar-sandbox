@@ -2304,6 +2304,37 @@ $('pulseBtn').onclick = () => lightPulse(focus);
 $('moonsBtn').onclick = () => addMoons(focus);
 $('planetsBtn').onclick = () => addPlanets(focus);
 
+// ---- live camera of the ISS: NASA's "Space Station Views" stream in a floating window that can be dragged and resized
+const ISS_PLAYLIST = 'PL2aBZuCeDwlQMf6xMgQAUAY_nbHAgW5jz'; // nasa.gov/live > Space Station Views
+const camWin = document.createElement('div');
+camWin.id = 'camWin'; camWin.className = 'panel';
+camWin.innerHTML = `<div class="cw-head"><span class="cw-live">NA ŻYWO</span><b>Kamera ISS</b><span class="dim">NASA</span>
+  <button class="icon-btn" data-c="ext" title="Otwórz w przeglądarce">${icon('ext')}</button><button class="icon-btn" data-c="close" title="Zamknij">${icon('close')}</button></div>
+  <div class="cw-video"></div>
+  <div class="cw-foot dim">Widok z kamer na zewnątrz stacji. Gdy ISS jest po nocnej stronie Ziemi, obraz jest ciemny; przy braku łączności NASA pokazuje planszę.</div>`;
+document.body.appendChild(camWin);
+camWin.addEventListener('pointerdown', (e) => e.stopPropagation());
+function openIssCam() {
+  const v = camWin.querySelector('.cw-video');
+  if (!v.firstChild) v.innerHTML = `<iframe src="https://www.youtube-nocookie.com/embed/videoseries?list=${ISS_PLAYLIST}&autoplay=1&mute=1&rel=0&modestbranding=1" allow="autoplay; encrypted-media; picture-in-picture; fullscreen" allowfullscreen referrerpolicy="strict-origin-when-cross-origin" title="ISS na żywo"></iframe>`;
+  camWin.classList.add('show');
+}
+function closeIssCam() { camWin.classList.remove('show'); camWin.querySelector('.cw-video').innerHTML = ''; } // stop the stream
+camWin.querySelector('[data-c=close]').onclick = closeIssCam;
+camWin.querySelector('[data-c=ext]').onclick = () => window.open(`https://www.youtube.com/playlist?list=${ISS_PLAYLIST}`, '_blank');
+{ // drag by the header
+  const hd = camWin.querySelector('.cw-head');
+  hd.addEventListener('pointerdown', (e) => {
+    if (e.target.closest('button')) return;
+    hd.setPointerCapture(e.pointerId);
+    const z = parseFloat(document.body.style.zoom) || 1, r = camWin.getBoundingClientRect(), ox = e.clientX - r.left, oy = e.clientY - r.top;
+    hd.onpointermove = (ev) => { camWin.style.left = Math.max(0, (ev.clientX - ox) / z) + 'px'; camWin.style.top = Math.max(40, (ev.clientY - oy) / z) + 'px'; camWin.style.right = 'auto'; };
+    hd.onpointerup = () => { hd.onpointermove = hd.onpointerup = null; };
+  });
+}
+$('camBtn').onclick = openIssCam;
+{ const orig = updateInfo; updateInfo = function () { orig(); $('camBtn').style.display = focus?.def?.probe === 'iss' ? '' : 'none'; }; }
+
 // ---- the side panel slides out to the right edge and back (button on its left edge, remembered between runs)
 const rightToggle = document.createElement('button');
 rightToggle.id = 'rightToggle'; document.body.appendChild(rightToggle);
