@@ -18,6 +18,7 @@ import { buildSpaceship, shipEnvironment } from './ship.js';
 import { CATALOG, planetsOf, hostOf } from './catalog.js';
 import { colorButton } from './colorpick.js';
 import { buildConstellations, placeConstellationLabels, buildSkyPoints, ALBEDO, lambert } from './render/sky.js';
+import { stateToElements, elementsToState, frameFromPole, ECLIPTIC, COMP, defaultComp, mixRho, setFraction, tiltAxis, spinBasis, angleDeg } from './editor-math.js';
 
 // real spacecraft (see probes.js)
 const PROBE_AIM = Object.fromEntries(PROBES.map((p) => [p.id, p.aim]));
@@ -50,7 +51,8 @@ import { setExoRenderer, pumpExo, starSurface } from './render/exo.js';
 import { buildCosmos, COSMIC, cosmicPos, scaleName } from './render/cosmos.js';
 import { SYSTEMS, HOME, LY_KM as TLY, PC_KM } from './travel.js';
 import { trackSun, PROBES, ROVERS, probeById, probeRel, probePath, parseTraverse, setLiveState, solOf, buildProbeModel } from './probes.js';
-import { SMALL, smallById, smallPos, buildCometFx, buildBelt } from './smallbodies.js';
+import { SMALL, smallById, smallPos, buildCometFx, buildBelt, beltData } from './smallbodies.js';
+import { Swarm, swarmSupported, MAXA as SW_MAXA, GM_UNIT as SW_GM } from './swarm.js';
 hydrateIcons();
 
 const $ = (id) => document.getElementById(id);
@@ -145,6 +147,8 @@ window.addEventListener('resize', resize); resize();
 // ================================================================ state
 const sim = new Simulation();
 const debris = new Debris(24000);
+let belts = {}, swarmsOn = false; // particle belts (set up near the end of this file)
+const swState = { host: null, day: null, last: null }; // the swarms' host body, their clock (days since J2000), last host state
 let simTime = Date.now();
 let paused = false, direction = 1;
 let warp = 3600; // s per s
@@ -160,7 +164,7 @@ function saveSettings() { savePref('solar.settings', SET); }
 const styleOf = (b) => b.style || (b.style = {});
 const orbitColorOf = (b) => SET.lineMode === 'single' ? SET.lineColor : (styleOf(b).orbitColor || b.color || '#888');
 const trailColorOf = (b) => SET.lineMode === 'single' ? SET.lineColor : (styleOf(b).trailColor || styleOf(b).orbitColor || b.color || '#888');
-const S = { tiles: true, belt: true, kuiper: true, smallOrbits: false, probePaths: true, relief: 2, orbits: true, trails: true, labels: true, grid: false, collisions: true, tidal: true, bloom: true, flare: true, atmo: true, shadows: true, predict: true, hz: false, hill: false, vectors: false, ruler: true };
+const S = { tiles: true, belt: true, kuiper: true, oort: true, smallOrbits: false, probePaths: true, relief: 2, orbits: true, trails: true, labels: true, grid: false, collisions: true, tidal: true, bloom: true, flare: true, atmo: true, shadows: true, predict: true, hz: false, hill: false, vectors: false, ruler: true };
 let focus = null;
 let addedCount = 0;
 let pendingEvents = [];
@@ -174,6 +178,7 @@ const MAX_CAM_DIST = 2e27; // km, ~200 billion ly: the whole observable universe
 const keys = new Set();
 let jumpGoal = null;
 const flashes = [];
+const pulses = []; // light flashes sent from the object editor
 const TRAIL_N = 900;
 
 function makeBody(def, pos, vel, extra = {}) {
@@ -223,8 +228,9 @@ function rebuildAll() { for (const b of sim.bodies) rebuildVisual(b); }
 
 // ================================================================ setup / snapshots / undo
 function resetToDate(date, keepCam = false) {
+  clearPulses();
   for (const b of sim.bodies) detachVisual(b);
-  debris.clear();
+  debris.clear(); resetSwarms();
   const { states } = initialStates(date);
   sim.setBodies([...states.map((s) => makeBody(s.def, s.pos, s.vel)), ...smallBodies(), ...probeBodies()]);
   simTime = date.getTime();
@@ -247,16 +253,17 @@ function serialize() {
     bodies: sim.bodies.map((b) => {
       const builtin = BODIES.includes(b.def);
       return { id: b.id, name: b.name, defId: builtin ? b.def.id : null, def: builtin ? null : b.def, GM: b.GM, radius: b.radius,
-        pos: [...b.pos], vel: [...b.vel], color: b.color, star: b.star, blackHole: b.blackHole, heat: b.heat, gen: b.gen, style: b.style ? { ...b.style } : undefined, track: b.track || undefined };
+        pos: [...b.pos], vel: [...b.vel], color: b.color, star: b.star, blackHole: b.blackHole, heat: b.heat, gen: b.gen, style: b.style ? { ...b.style } : undefined, track: b.track || undefined, ...editorState(b) };
     }),
   };
 }
 function restore(st, keepCam = true) {
+  if (st.simTime < simTime) clearPulses(); // flashes sent later than the restored moment never happened
   for (const b of sim.bodies) detachVisual(b);
-  debris.clear();
+  debris.clear(); resetSwarms();
   const list = st.bodies.map((o) => {
     const def = o.defId ? BODIES.find((d) => d.id === o.defId) : o.def;
-    return makeBody(def, o.pos, o.vel, { id: o.id, name: o.name, GM: o.GM, radius: o.radius, color: o.color, star: o.star, blackHole: o.blackHole, heat: o.heat || 0, gen: o.gen || 0, style: o.style ? { ...o.style } : undefined, track: o.track || null });
+    return makeBody(def, o.pos, o.vel, { id: o.id, name: o.name, GM: o.GM, radius: o.radius, color: o.color, star: o.star, blackHole: o.blackHole, heat: o.heat || 0, gen: o.gen || 0, style: o.style ? { ...o.style } : undefined, track: o.track || null, ...editorState(o) });
   });
   sim.setBodies(list);
   list.forEach(attachVisual);
@@ -268,6 +275,13 @@ function restore(st, keepCam = true) {
   clearTrails();
 }
 
+// properties set in the object editor that are not part of the body definition
+const ED_KEYS = ['spin', 'lockRot', 'parentLock', 'comp', 'albedo', 'gh', 'tAdd', 'heatHold', 'atmK', 'atmF'];
+function editorState(b) {
+  const o = {};
+  for (const k of ED_KEYS) if (b[k] != null) o[k] = typeof b[k] === 'object' ? JSON.parse(JSON.stringify(b[k])) : b[k];
+  return o;
+}
 const undoStack = [], redoStack = [];
 function pushUndo(label) {
   undoStack.push({ label, st: serialize() });
@@ -322,6 +336,8 @@ function computePrimaries() {
       continue;
     }
     let best = root, bestS = Infinity;
+    const forced = b.parentLock && list.find((c) => c.id === b.parentLock && c !== b);
+    if (forced) { b.primary = forced; soi.set(b, len(sub(b.pos, forced.pos)) * Math.pow(b.GM / forced.GM, 0.4)); continue; } // chosen in the orbit editor
     for (const c of byMass) {
       if (c.GM <= b.GM) break;
       if (c === root || !soi.has(c)) continue;
@@ -1469,12 +1485,7 @@ function updateInfo() {
   } else rows.push(['Horyzont zdarzeń', fmtDist(schwarzschild(sim.gm[i]))]);
   rows.push(['Prędkość ucieczki', fmtSpeed(Math.min(Math.sqrt(2 * sim.gm[i] / R), 299792.458))]);
   if (!focus.star && !focus.blackHole) {
-    const F = stellarFluxAt(i);
-    const A = focus.def.albedo ?? 0.3;
-    let T = Math.pow(F * (1 - A) / (4 * 5.670374e-8), 0.25);
-    if (focus.def.id === 'venus') T = 737;
-    if (focus.def.id === 'earth') T += 33; // greenhouse
-    if (focus.heat > 0.05) T += focus.heat * 1500;
+    const T = tempOf(focus).T; // equilibrium + greenhouse + heat (see the structure page of the editor)
     rows.push(['Temperatura', T > 3 ? `${Math.round(T)} K (${Math.round(T - 273.15)} °C)` : '≈ 3 K']);
     const hz = R > 500 ? hzRow(i) : null; if (hz) rows.push(hz);
   }
@@ -1524,13 +1535,11 @@ document.querySelectorAll('.tabs button').forEach((b) => { b.onclick = () => sel
 // editor handlers
 const num = (s) => parseFloat(String(s).replace(',', '.').replace(/\s/g, ''));
 $('nameInput').onchange = (e) => { const v = e.target.value.trim(); if (v) { pushUndo('zmiana nazwy'); focus.name = v; focus.label.querySelector('span').textContent = v; buildList(); } };
-$('massInput').onchange = (e) => { const kg = num(e.target.value); if (kg > 0) editBody('zmiana masy', (b) => { b.GM = kg * G; if (b.blackHole) b.radius = schwarzschild(b.GM); }); };
-$('radiusInput').onchange = (e) => { const r = num(e.target.value); if (r > 0) editBody('zmiana promienia', (b) => { b.radius = r; }); };
-document.querySelectorAll('[data-mass]').forEach((btn) => { btn.onclick = () => editBody('zmiana masy', (b) => {
-  const f = +btn.dataset.mass; b.GM *= f;
-  if (b.blackHole) b.radius = schwarzschild(b.GM); else if (!b.star) b.radius *= Math.cbrt(f);
-}); });
-document.querySelectorAll('[data-rad]').forEach((btn) => { btn.onclick = () => editBody('zmiana promienia', (b) => { b.radius *= +btn.dataset.rad; }); });
+// mass, radius and density follow the lock chosen with the padlock buttons (see applyMRD)
+$('massInput').onchange = (e) => { const v = num(e.target.value); if (v > 0) editBody('zmiana masy', (b) => applyMRD(b, 'mass', v * M_UNIT[ED.mU] * G)); else fillEditor(); };
+$('radiusInput').onchange = (e) => { const v = num(e.target.value); if (v > 0) editBody('zmiana promienia', (b) => applyMRD(b, 'rad', v * R_UNIT[ED.rU])); else fillEditor(); };
+document.querySelectorAll('[data-mass]').forEach((btn) => { btn.onclick = () => editBody('zmiana masy', (b) => applyMRD(b, 'mass', b.GM * +btn.dataset.mass)); });
+document.querySelectorAll('[data-rad]').forEach((btn) => { btn.onclick = () => editBody('zmiana promienia', (b) => applyMRD(b, 'rad', b.radius * +btn.dataset.rad)); });
 function relVelEdit(fn) {
   editBody('zmiana prędkości', (b) => {
     const p = b.primary && sim.bodies.includes(b.primary) ? b.primary : null;
@@ -1571,15 +1580,12 @@ function liveSlider(id, label, apply, targets = () => (focus ? [focus] : [])) {
     sim.snapshot(); afterStructureChange(); refreshInspector(true);
   });
 }
-const LIVE_MASS = (i, f, B) => {
-  sim.gm[i] = B.gm * f;
-  if (B.b.blackHole) { sim.rad[i] = schwarzschild(sim.gm[i]); sim.crad[i] = sim.rad[i] * 2; }
-  B.b.GM = sim.gm[i]; B.b.radius = sim.rad[i];
+const LIVE_MRD = (what) => (i, f, B) => {
+  if (what !== 'mass' && B.b.blackHole) return;
+  const o = mrdFor(B.gm, B.rad, B.b.blackHole, what, what === 'mass' ? B.gm * f : what === 'rad' ? B.rad * f : rhoOf(B.gm, B.rad) * f);
+  setGMR(B.b, o.gm, o.rad);
 };
-const LIVE_RAD = (i, f, B) => {
-  if (B.b.blackHole) return;
-  sim.rad[i] = B.rad * f; sim.crad[i] = B.crad * f; B.b.radius = sim.rad[i];
-};
+const LIVE_MASS = LIVE_MRD('mass'), LIVE_RAD = LIVE_MRD('rad'), LIVE_RHO = LIVE_MRD('rho');
 const LIVE_VEL = (i, f, B) => {
   const pv = B.p >= 0 ? sim.vel(B.p) : [0, 0, 0];
   const v = add(pv, scale(B.rv, f));
@@ -1587,6 +1593,7 @@ const LIVE_VEL = (i, f, B) => {
 };
 liveSlider('massLive', 'zmiana masy', LIVE_MASS);
 liveSlider('radiusLive', 'zmiana promienia', LIVE_RAD);
+liveSlider('rhoLive', 'zmiana gęstości', LIVE_RHO);
 liveSlider('velLive', 'zmiana prędkości', LIVE_VEL);
 document.querySelectorAll('[data-vel]').forEach((btn) => { btn.onclick = () => {
   const a = btn.dataset.vel;
@@ -1623,6 +1630,664 @@ for (const p of PRESETS) {
 $('throwBtn').onclick = () => setThrowMode(!throwMode);
 $('placeCancel').onclick = () => setThrowMode(false);
 $('dupBtn').onclick = () => duplicateFocus();
+
+// ================================================================ property editor (Obiekt tab)
+// Five sub-pages: general (mass/radius/density with locks, speed, actions), orbit (parent, reference plane, all six
+// elements as live sliders), rotation (day length, axial tilt, synchronous rotation), structure (composition,
+// temperature, albedo, greenhouse, atmosphere, rings) and appearance. Every edit is one undo step.
+function aliveB(b) { return !!b && sim.bodies.includes(b); } // (the shared `alive` is declared further down)
+const ED = Object.assign({ lock: 'rho', mU: 'kg', rU: 'km', aU: null, PU: null, dayU: 'h', sub: 'gen', carry: true }, loadPref('solar.editor', {}) || {});
+const saveED = () => savePref('solar.editor', { lock: ED.lock, mU: ED.mU, rU: ED.rU, aU: ED.aU, PU: ED.PU, dayU: ED.dayU, carry: ED.carry });
+const M_UNIT = { kg: 1, me: 5.9722e24, mj: 1.89813e27, ms: 1.98847e30 }, R_UNIT = { km: 1, re: 6371, rj: 69911, rs: 695700 };
+const rhoOf = (gm, r) => gm / G * 1000 / (4 / 3 * Math.PI * (r * 1e5) ** 3); // g/cm³
+const radOf = (gm, rho) => Math.cbrt(gm / G * 1000 / (4 / 3 * Math.PI * rho)) / 1e5; // km
+const gmOf = (r, rho) => rho * 4 / 3 * Math.PI * (r * 1e5) ** 3 / 1000 * G;
+const fmtIn = (x, d = 6) => { if (!isFinite(x)) return '∞'; const a = Math.abs(x); return (a !== 0 && (a >= 1e7 || a < 1e-3) ? x.toExponential(4) : String(+x.toPrecision(d))).replace('.', ','); };
+const nonProbe = (b) => b && b.def?.type !== 'probe';
+
+// new mass, radius or density under the lock: the locked quantity keeps its value, the edited one takes the new
+// value and the third one follows (density locked: more mass makes a bigger body; radius locked: a denser one)
+function mrdFor(gm, rad, bh, what, val) {
+  if (bh) return what === 'mass' ? { gm: val, rad: schwarzschild(val) } : { gm, rad };
+  const rho = rhoOf(gm, rad);
+  const follow = ['mass', 'rad', 'rho'].find((k) => k !== what && k !== ED.lock);
+  if (what === 'mass') return follow === 'rad' ? { gm: val, rad: radOf(val, rho) } : { gm: val, rad };
+  if (what === 'rad') return follow === 'mass' ? { gm: gmOf(val, rho), rad: val } : { gm, rad: val };
+  return follow === 'mass' ? { gm: gmOf(rad, val), rad } : { gm, rad: radOf(gm, val) };
+}
+function applyMRD(b, what, val) { const o = mrdFor(b.GM, b.radius, b.blackHole, what, val); b.GM = o.gm; b.radius = o.rad; }
+// write mass and radius straight into the running simulation (live sliders)
+function setGMR(b, gm, rad) {
+  const i = b.index;
+  sim.gm[i] = gm; sim.rad[i] = rad;
+  sim.crad[i] = b.blackHole ? rad * 2 : b.tde ? 0 : rad;
+  sim.soft[i] = b.blackHole || b.track ? 0 : rad * (b.star ? 0.5 : 0.8);
+  b.GM = gm; b.radius = rad;
+}
+
+// ---- sub-pages
+function showSub(name) {
+  ED.sub = name;
+  document.querySelectorAll('#objSeg button').forEach((x) => x.classList.toggle('active', x.dataset.sub === name));
+  document.querySelectorAll('[data-pane=obj] .sub').forEach((x) => x.classList.toggle('active', x.dataset.sub === name));
+  refreshEditor(true);
+}
+document.querySelectorAll('#objSeg button').forEach((x) => { x.onclick = () => showSub(x.dataset.sub); });
+function subsFor(b) {
+  const probe = b.def?.type === 'probe', solid = !b.star && !b.blackHole && !probe;
+  return { gen: true, orb: true, rot: !b.blackHole && !probe, phys: solid, look: true };
+}
+
+// ---- general: mass / radius / density with locks
+function syncLocks() {
+  document.querySelectorAll('[data-lock]').forEach((btn) => {
+    const on = btn.dataset.lock === ED.lock;
+    btn.innerHTML = icon(on ? 'lock' : 'unlock'); btn.classList.toggle('on', on);
+    btn.title = on ? 'Zablokowane: ta wartość się nie zmienia. Kliknij inną kłódkę, aby zablokować tamtą wartość.' : 'Zablokuj tę wartość';
+    btn.closest('.field').classList.toggle('locked', on);
+  });
+  const follow = ['mass', 'rad', 'rho'].filter((k) => k !== ED.lock);
+  const nm = { mass: 'masa', rad: 'promień', rho: 'gęstość' };
+  document.querySelector('[data-pane=obj] .h4note').textContent = `stała: ${nm[ED.lock]}`; void follow;
+}
+document.querySelectorAll('[data-lock]').forEach((btn) => { btn.onclick = () => { ED.lock = btn.dataset.lock; saveED(); syncLocks(); }; });
+$('massUnit').value = ED.mU; $('radUnit').value = ED.rU;
+$('massUnit').onchange = (e) => { ED.mU = e.target.value; saveED(); fillEditor(); };
+$('radUnit').onchange = (e) => { ED.rU = e.target.value; saveED(); fillEditor(); };
+$('rhoInput').onchange = (e) => { const v = num(e.target.value); if (v > 0) editBody('zmiana gęstości', (b) => applyMRD(b, 'rho', v)); };
+document.querySelectorAll('[data-rho]').forEach((btn) => { btn.onclick = () => editBody('zmiana gęstości', (b) => applyMRD(b, 'rho', +btn.dataset.rho)); });
+
+// ---- orbit
+function orbParent(b) { return aliveB(b.primary) ? b.primary : null; }
+function orbFrame(b, p) {
+  const want = ED.ref ?? (p && !p.star && !p.blackHole && poleOf(p) ? 'eq' : 'ecl');
+  const P = want === 'eq' && p ? poleOf(p) : null;
+  return { kind: P ? 'eq' : 'ecl', f: P ? frameFromPole(P) : ECLIPTIC };
+}
+function relState(b, p) { return { r: sub(sim.pos(b.index), sim.pos(p.index)), v: sub(sim.vel(b.index), sim.vel(p.index)) }; }
+function curElements(b) {
+  const p = orbParent(b); if (!p) return null;
+  const { r, v } = relState(b, p), F = orbFrame(b, p);
+  const el = stateToElements(r, v, sim.gm[b.index] + sim.gm[p.index], F.f);
+  return el && { el, p, F, mu: sim.gm[b.index] + sim.gm[p.index] };
+}
+// the satellites of a body that should travel with it when its orbit is edited
+function moonsOf(b) { return ED.carry ? sim.bodies.filter((x) => x !== b && x.primary === b && !x.track) : []; }
+// place b on the orbit `el` around p; its moons keep their state relative to it
+function putOnOrbit(b, p, el, mu, f) {
+  const st = elementsToState(el, mu, f);
+  const i = b.index, j = p.index;
+  const ms = moonsOf(b).map((m) => ({ m, r: sub(sim.pos(m.index), sim.pos(i)), v: sub(sim.vel(m.index), sim.vel(i)) }));
+  const P = add(sim.pos(j), st.pos), V = add(sim.vel(j), st.vel);
+  if (!P.every(isFinite) || !V.every(isFinite)) return;
+  sim.px[i] = P[0]; sim.py[i] = P[1]; sim.pz[i] = P[2]; sim.vx[i] = V[0]; sim.vy[i] = V[1]; sim.vz[i] = V[2];
+  for (const o of ms) { const k = o.m.index, q = add(P, o.r), w = add(V, o.v); sim.px[k] = q[0]; sim.py[k] = q[1]; sim.pz[k] = q[2]; sim.vx[k] = w[0]; sim.vy[k] = w[1]; sim.vz[k] = w[2]; }
+}
+// one element changed from a starting set: keeps the rest, moves the mean anomaly on with the clock while dragging
+function withElement(base, key, val, dtSec) {
+  const el = { ...base.el };
+  if (key === 'e') {
+    val = Math.max(0, val);
+    if (!(base.el.e < 1 && val < 1)) el.a = base.el.rp / (1 - val); // across the parabola keep the periapsis distance
+    if (Math.abs(1 - val) < 1e-4) val = val < 1 ? 1 - 1e-4 : 1 + 1e-4;
+    el.e = val;
+  } else if (key === 'a') el.a = base.el.e < 1 ? Math.max(val, 1e-6) : -Math.abs(val);
+  else if (key === 'P') { if (base.el.e >= 1 || !(val > 0)) return null; el.a = Math.cbrt(base.mu * (val / (2 * Math.PI)) ** 2); }
+  else if (key === 'i') el.i = Math.max(0, Math.min(180, val));
+  else el[key] = val;
+  if (key !== 'M' && el.e < 1 && dtSec) el.M = (el.M + 360 * dtSec / (2 * Math.PI * Math.sqrt(el.a ** 3 / base.mu))) % 360;
+  return el;
+}
+const EL_KEYS = ['a', 'P', 'e', 'i', 'node', 'peri', 'M'];
+function aUnitAuto(a) { return Math.abs(a) > 0.05 * AU ? 'au' : 'km'; }
+function PUnitAuto(P) { return P < 2 * 86400 ? 'h' : P < 2 * 365.25 * 86400 ? 'd' : 'y'; }
+const P_UNIT = { h: 3600, d: 86400, y: 365.25 * 86400 };
+function aScale(u, p) { return u === 'au' ? AU : u === 'r' ? (p ? sim.rad[p.index] : 1) : 1; }
+function elDisplay(key, el, p) {
+  if (key === 'a') { const u = ED.aU || aUnitAuto(el.a); return { v: Math.abs(el.a) / aScale(u, p), u }; }
+  if (key === 'P') { const u = ED.PU || PUnitAuto(el.period); return { v: el.period / P_UNIT[u], u }; }
+  return { v: el[key] };
+}
+let elDrag = null; // { b, base, t0 } while an element slider is held
+function beginElDrag() {
+  if (elDrag || !focus) return null;
+  const c = curElements(focus); if (!c) return null;
+  pushUndo('zmiana orbity: ' + focus.name);
+  untrack(focus); moonsOf(focus).forEach(untrack);
+  elDrag = { b: focus, base: c, t0: simTime };
+  return elDrag;
+}
+function endElDrag() {
+  if (!elDrag) return;
+  elDrag = null; sim.snapshot(); afterStructureChange(); refreshEditor(true);
+}
+function commitElement(key, val) {
+  const c = curElements(focus); if (!c) return;
+  const el = withElement(c, key, val, 0); if (!el) return;
+  pushUndo('zmiana orbity: ' + focus.name);
+  untrack(focus); moonsOf(focus).forEach(untrack);
+  putOnOrbit(focus, c.p, el, c.mu, c.F.f);
+  sim.snapshot(); afterStructureChange(); refreshEditor(true);
+}
+document.querySelectorAll('#orbEls .el-row').forEach((row) => {
+  const key = row.dataset.el, inp = row.querySelector('.el-in'), sl = row.querySelector('.el-sl'), live = row.querySelector('.el-live'), unit = row.querySelector('.el-unit');
+  inp.onchange = () => {
+    let v = num(inp.value); if (!isFinite(v)) { refreshEditor(true); return; }
+    const c = curElements(focus); if (!c) return;
+    if (key === 'a') v *= aScale(unit.value, c.p);
+    if (key === 'P') v *= P_UNIT[unit.value];
+    if ((key === 'a' || key === 'P') && !(v > 0)) { refreshEditor(true); return; }
+    commitElement(key, v);
+  };
+  inp.onkeydown = (e) => { if (e.key === 'Enter') inp.blur(); };
+  if (unit) unit.onchange = () => { if (key === 'a') ED.aU = unit.value; else ED.PU = unit.value; saveED(); refreshEditor(true); };
+  if (sl) {
+    sl.addEventListener('pointerdown', beginElDrag);
+    sl.addEventListener('keydown', (e) => { if (/^(Arrow|Page|Home|End)/.test(e.key)) beginElDrag(); });
+    sl.addEventListener('input', () => {
+      const d = elDrag || beginElDrag(); if (!d || !aliveB(d.b) || !aliveB(d.base.p)) return;
+      const el = withElement(d.base, key, +sl.value, (simTime - d.t0) / 1000); if (!el) return;
+      putOnOrbit(d.b, d.base.p, el, d.base.mu, d.base.F.f);
+      inp.value = fmtIn(+sl.value, 5);
+      predVersion++;
+    });
+    sl.addEventListener('change', endElDrag);
+  }
+  if (live) { // semi-major axis: ×/÷10 around the value at the start of the drag
+    const out = row.querySelector('.live b');
+    live.addEventListener('pointerdown', beginElDrag);
+    live.addEventListener('input', () => {
+      const d = elDrag || beginElDrag(); if (!d || !aliveB(d.b) || !aliveB(d.base.p)) return;
+      const f = Math.pow(10, +live.value);
+      const el = withElement(d.base, 'a', Math.abs(d.base.el.a) * f, (simTime - d.t0) / 1000);
+      putOnOrbit(d.b, d.base.p, el, d.base.mu, d.base.F.f);
+      out.textContent = (f >= 1 ? '×' + f.toFixed(2) : '÷' + (1 / f).toFixed(2)).replace('.', ',');
+      inp.value = fmtIn(Math.abs(el.a) / aScale(unit.value, d.base.p), 5);
+      predVersion++;
+    });
+    live.addEventListener('change', () => { live.value = 0; out.textContent = ''; endElDrag(); });
+  }
+});
+function buildParentSelect() {
+  const b = focus, sel = $('orbParent');
+  if (document.activeElement === sel) return;
+  const pos = sim.pos(b.index), cur = orbParent(b);
+  const cand = sim.bodies.filter((c) => c !== b && nonProbe(c) && !c.hidden && sim.gm[c.index] > sim.gm[b.index] && !['asteroid', 'comet', 'kbo', 'centaur'].includes(c.def?.type))
+    .map((c) => ({ c, d: len(sub(sim.pos(c.index), pos)) })).sort((x, y) => x.d - y.d).slice(0, 40);
+  if (cur && !cand.some((x) => x.c === cur)) cand.unshift({ c: cur, d: len(sub(sim.pos(cur.index), pos)) });
+  sel.innerHTML = `<option value="">Automatycznie${cur && !b.parentLock ? ` (${cur.name})` : ''}</option>` +
+    cand.map(({ c, d }) => `<option value="${c.id}">${c.name.replace(/</g, '&lt;')} · ${fmtDist(d)}</option>`).join('');
+  sel.value = b.parentLock && aliveB(cur) && cur.id === b.parentLock ? b.parentLock : '';
+}
+$('orbParent').onchange = (e) => {
+  const b = focus, id = e.target.value;
+  pushUndo('zmiana ciała centralnego');
+  b.parentLock = id || null;
+  computePrimaries(); predVersion++; buildList();
+  const p = orbParent(b);
+  if (p) toast(`Orbita ${b.name} liczona teraz względem: ${p.name}. „Ustaw orbitę” nada prędkość orbity kołowej.`);
+  refreshEditor(true);
+};
+$('autoOrbitBtn').onclick = () => {
+  const b = focus, p = orbParent(b); if (!p) return;
+  pushUndo('orbita wokół: ' + p.name);
+  untrack(b); moonsOf(b).forEach(untrack);
+  const { r, v } = relState(b, p);
+  let h = cross(r, v);
+  if (len(h) < 1e-9 * len(r) * Math.max(len(v), 1e-9)) h = poleOf(p) || [0, 0, 1];
+  let n = norm(h);
+  if (Math.abs(dot(n, norm(r))) > 0.999) n = norm(cross(r, [1, 0, 0]));
+  const dir = norm(cross(n, r)), vc = Math.sqrt((sim.gm[p.index] + sim.gm[b.index]) / len(r));
+  const V = add(sim.vel(p.index), scale(dir, vc)), i = b.index, dv = sub(V, sim.vel(i));
+  for (const m of moonsOf(b)) { const k = m.index; sim.vx[k] += dv[0]; sim.vy[k] += dv[1]; sim.vz[k] += dv[2]; }
+  sim.vx[i] = V[0]; sim.vy[i] = V[1]; sim.vz[i] = V[2];
+  sim.snapshot(); afterStructureChange();
+  toast(`${b.name} krąży po orbicie kołowej wokół: ${p.name} (${fmtSpeed(vc)})`);
+};
+document.querySelectorAll('#orbRef button').forEach((x) => { x.onclick = () => { ED.ref = x.dataset.ref; refreshEditor(true); }; });
+$('orbCarry').checked = ED.carry !== false;
+$('orbCarry').onchange = (e) => { ED.carry = e.target.checked; saveED(); };
+
+// ---- rotation
+// The globe is drawn with its geographic north pole up; `per` < 0 means it turns backwards around that pole
+// (Venus, Uranus). The spin axis shown as the tilt is the right-handed one, so Venus has 177°.
+function poleOf(b) {
+  if (b.spin) return b.spin.P;
+  if (b._P) return b._P;
+  return frames[b.def?.id]?.P || null;
+}
+function spinNow(b) {
+  if (b.lockRot || (!b.spin && b.def.locked && b.lockRot !== false)) { const el = b.orbitEl; return { locked: true, per: el && el.e < 1 ? el.period : Infinity, P: b._P || [0, 0, 1] }; }
+  if (b.spin) return { per: b.spin.per || Infinity, P: b.spin.P }; // stored 0 = not turning
+  if (b.def.W0 !== undefined && frames[b.def.id]) return { per: 86400 * 360 / b.def.Wd, P: frames[b.def.id].P, real: true };
+  if (b.def.spinH) return { per: b.def.spinH * 3600, P: b._P || [0, 0, 1], tumble: true };
+  return { per: 86400, P: [0, 0, 1] };
+}
+function spinOrient(b, tMs) {
+  const s = b.spin, { Q, R } = spinBasis(s.P);
+  const ang = s.ph0 + (s.per ? 2 * Math.PI * ((tMs - s.t0) / 1000) / s.per : 0);
+  return { P: s.P, PM: add(scale(Q, Math.cos(ang)), scale(R, Math.sin(ang))) };
+}
+// take over the current orientation as an editable spin, without a visible jump
+function ensureSpin(b) {
+  if (b.spin) return b.spin;
+  const s = spinNow(b);
+  const P = b._P || s.P, PM = b._PM || spinBasis(P).Q, { Q, R } = spinBasis(P);
+  b.spin = { P: [...P], per: isFinite(s.per) ? s.per : 0, ph0: Math.atan2(dot(PM, R), dot(PM, Q)), t0: simTime };
+  b.lockRot = false;
+  return b.spin;
+}
+function tiltRefNormal(b) {
+  const p = orbParent(b);
+  if (p) { const { r, v } = relState(b, p), h = cross(r, v); if (len(h) > 0) return { N: norm(h), what: 'względem orbity' }; }
+  return { N: [0, 0, 1], what: 'względem ekliptyki' };
+}
+function setSpin(label, fn) {
+  const b = focus; pushUndo(label);
+  ensureSpin(b);
+  const { Q, R } = spinBasis(b.spin.P), PM = b._PM || Q; // keep the meridian where it is
+  fn(b.spin, b);
+  const B = spinBasis(b.spin.P), pm = norm(sub(PM, scale(b.spin.P, dot(PM, b.spin.P))));
+  b.spin.ph0 = len(pm) > 1e-6 ? Math.atan2(dot(pm, B.R), dot(pm, B.Q)) : 0; b.spin.t0 = simTime;
+  void Q; void R;
+  refreshEditor(true);
+}
+function setDay(sec) { setSpin('zmiana długości doby', (s) => { s.per = sec === Infinity ? 0 : (s.per < 0 ? -1 : 1) * sec; }); }
+$('dayInput').onchange = (e) => { const v = num(e.target.value); if (v > 0) setDay(v * { h: 3600, d: 86400, m: 60 }[$('dayUnit').value]); else refreshEditor(true); };
+$('dayUnit').value = ED.dayU;
+$('dayUnit').onchange = (e) => { ED.dayU = e.target.value; saveED(); refreshEditor(true); };
+document.querySelectorAll('[data-day]').forEach((btn) => { btn.onclick = () => {
+  const s = spinNow(focus), a = btn.dataset.day;
+  if (a === 'stop') setDay(Infinity); else setDay(Math.abs(isFinite(s.per) ? s.per : 86400) * +a);
+}; });
+{ // day length slider: ×/÷10 around the value at the start of the drag
+  const sl = $('dayLive'), out = sl.parentElement.querySelector('b'); let base = null;
+  sl.addEventListener('pointerdown', () => { if (!focus || base) return; pushUndo('zmiana długości doby'); const s = ensureSpin(focus); base = { b: focus, per: s.per || 86400, PM: focus._PM }; });
+  sl.addEventListener('input', () => {
+    if (!base || !aliveB(base.b)) return;
+    const f = Math.pow(10, +sl.value), s = base.b.spin, PM = base.b._PM || spinBasis(s.P).Q, B = spinBasis(s.P);
+    s.per = base.per * f; s.ph0 = Math.atan2(dot(PM, B.R), dot(PM, B.Q)); s.t0 = simTime;
+    out.textContent = (f >= 1 ? '×' + f.toFixed(2) : '÷' + (1 / f).toFixed(2)).replace('.', ',');
+    refreshEditor(true);
+  });
+  sl.addEventListener('change', () => { base = null; sl.value = 0; out.textContent = ''; refreshEditor(true); });
+}
+function setTilt(deg) {
+  setSpin('zmiana nachylenia osi', (s, b) => {
+    const { N } = tiltRefNormal(b), sgn = Math.sign(s.per || 1);
+    const S = tiltAxis(N, scale(s.P, sgn), deg); // right-handed spin axis
+    s.P = scale(S, sgn);
+  });
+}
+$('tiltInput').onchange = (e) => { const v = num(e.target.value); if (v >= 0 && v <= 180) setTilt(v); else refreshEditor(true); };
+document.querySelectorAll('[data-tilt]').forEach((btn) => { btn.onclick = () => setTilt(+btn.dataset.tilt); });
+{
+  const sl = $('tiltSl'); let held = false;
+  sl.addEventListener('pointerdown', () => { if (!focus || held) return; held = true; pushUndo('zmiana nachylenia osi'); ensureSpin(focus); });
+  sl.addEventListener('input', () => {
+    if (!held) { setTilt(+sl.value); return; }
+    const b = focus, s = b.spin, { N } = tiltRefNormal(b), sgn = Math.sign(s.per || 1), PM = b._PM || spinBasis(s.P).Q;
+    s.P = scale(tiltAxis(N, scale(s.P, sgn), +sl.value), sgn);
+    const B = spinBasis(s.P), pm = norm(sub(PM, scale(s.P, dot(PM, s.P))));
+    s.ph0 = Math.atan2(dot(pm, B.R), dot(pm, B.Q)); s.t0 = simTime;
+    $('tiltInput').value = fmtIn(+sl.value, 4);
+  });
+  sl.addEventListener('change', () => { held = false; refreshEditor(true); });
+}
+$('rotLock').onchange = (e) => {
+  const b = focus; pushUndo(e.target.checked ? 'obrót synchroniczny' : 'swobodny obrót');
+  if (e.target.checked) { b.lockRot = true; b.spin = null; }
+  else { b.lockRot = false; const el = b.orbitEl; ensureSpin(b); b.spin.per = el && el.e < 1 ? el.period : 86400; }
+  refreshEditor(true);
+};
+$('rotReset').onclick = () => { const b = focus; pushUndo('prawdziwy obrót: ' + b.name); b.spin = null; b.lockRot = null; refreshEditor(true); };
+
+// ---- structure: composition, temperature, atmosphere, rings
+const GH_DEFAULT = { earth: 33, venus: 505, mars: 5, titan: 12 };
+const ATMOS = [
+  { k: 'none', name: 'Brak' },
+  { k: 'earth', name: 'Ziemska', p: 1.013, gh: 33 },
+  { k: 'mars', name: 'Marsa', p: 0.0064, gh: 5 },
+  { k: 'venus', name: 'Wenus', p: 92, gh: 505 },
+  { k: 'titan', name: 'Tytana', p: 1.47, gh: 12 },
+].filter((a) => a.k === 'none' || BODIES.find((d) => d.id === a.k)?.atmosphere);
+const atmoOf = (b) => b.atmK || (b.def.atmosphere ? (ATMOS.find((a) => a.k === b.def.id) ? b.def.id : 'earth') : 'none');
+function atmoScaled(k, f) {
+  const a = BODIES.find((d) => d.id === k).atmosphere;
+  return { ...a, rayleigh: a.rayleigh.map((x) => x * f), mie: a.mie * f, sun: a.sun };
+}
+function compOf(b) { return b.comp || defaultComp(b, rhoOf(sim.gm[b.index], sim.rad[b.index])); }
+function tempOf(b) {
+  const i = b.index;
+  const F = stellarFluxAt(i), A = b.albedo ?? b.def.albedo ?? 0.3;
+  const Teq = Math.pow(F * (1 - A) / (4 * 5.670374e-8), 0.25);
+  const gh = b.gh ?? GH_DEFAULT[b.def.id] ?? 0, extra = b.tAdd || 0;
+  const flash = Math.max(0, (b.heat || 0) - (b.heatHold || 0)) * 1500; // impacts, tides, accretion
+  return { Teq, gh, extra, flash, A, T: Math.max(2.7, Teq + gh + extra + flash) };
+}
+function setTemp(target) {
+  const b = focus; pushUndo('zmiana temperatury');
+  if (target === null) { b.tAdd = 0; b.heatHold = 0; }
+  else {
+    const t = tempOf(b);
+    b.tAdd = Math.max(2.7, target) - t.Teq - t.gh - t.flash;
+    b.heatHold = Math.max(0, Math.min(1.6, (target - 900) / 1500)); // above ~900 K rock glows; molten from ~1500 K
+    b.heat = Math.max(b.heat || 0, b.heatHold); b.heat0 = null;
+  }
+  refreshEditor(true);
+}
+$('tempInput').onchange = (e) => { const v = num(e.target.value); if (v > 0) setTemp(v); else refreshEditor(true); };
+document.querySelectorAll('[data-temp]').forEach((btn) => { btn.onclick = () => setTemp(btn.dataset.temp === 'reset' ? null : +btn.dataset.temp); });
+// composition sliders change the density; the body keeps its radius unless the radius is locked (then the mass stays)
+function compRows() {
+  const box = $('compRows');
+  box.innerHTML = COMP.map((c) => `<div class="el-row comp-row" data-comp="${c.k}"><label><i style="background:${c.c}"></i>${c.name}</label><input type="text" class="el-in"><span class="unit unit-box">%</span><input type="range" class="el-sl" min="0" max="100" step="0.5"></div>`).join('');
+  box.querySelectorAll('.comp-row').forEach((row) => {
+    const key = row.dataset.comp, sl = row.querySelector('.el-sl'), inp = row.querySelector('.el-in');
+    let base = null;
+    const begin = () => { if (base || !focus) return; pushUndo('zmiana składu'); untrack(focus); base = { b: focus, comp: compOf(focus), gm: sim.gm[focus.index], rad: sim.rad[focus.index] }; };
+    const apply = (pct) => {
+      const b = base.b; if (!aliveB(b)) return;
+      const comp = setFraction(base.comp, key, pct / 100);
+      const rho = rhoOf(base.gm, base.rad) * mixRho(comp) / mixRho(base.comp);
+      const keepMass = ED.lock === 'mass';
+      setGMR(b, keepMass ? base.gm : gmOf(base.rad, rho), keepMass ? radOf(base.gm, rho) : base.rad);
+      b.comp = comp; predVersion++;
+    };
+    sl.addEventListener('pointerdown', begin);
+    sl.addEventListener('input', () => { begin(); apply(+sl.value); refreshEditor(true); });
+    sl.addEventListener('change', () => { base = null; sim.snapshot(); afterStructureChange(); });
+    inp.onchange = () => { const v = num(inp.value); if (!(v >= 0 && v <= 100)) { refreshEditor(true); return; } begin(); apply(v); base = null; sim.snapshot(); afterStructureChange(); };
+  });
+}
+compRows();
+$('atmoSeg').innerHTML = ATMOS.map((a) => `<button data-atmo="${a.k}">${a.name}</button>`).join('');
+function setAtmo(k, f) {
+  const b = focus, preset = ATMOS.find((a) => a.k === k);
+  editBody(k === 'none' ? 'usunięcie atmosfery' : 'atmosfera: ' + preset.name, (x) => {
+    x.atmK = k; x.atmF = k === 'none' ? 1 : f;
+    x.def = { ...x.def, atmosphere: k === 'none' ? undefined : atmoScaled(k, x.atmF) };
+    x.gh = k === 'none' ? 0 : Math.round(preset.gh * Math.pow(x.atmF, 0.4)); // a thicker atmosphere traps more heat
+  });
+  void b;
+}
+document.querySelectorAll('#atmoSeg button').forEach((x) => { x.onclick = () => setAtmo(x.dataset.atmo, focus.atmK === x.dataset.atmo ? focus.atmF || 1 : 1); });
+$('ringOn').onchange = (e) => {
+  const on = e.target.checked;
+  editBody(on ? 'dodanie pierścieni' : 'usunięcie pierścieni', (x) => {
+    const sat = BODIES.find((d) => d.id === 'saturn').rings, R = x.def.radius || x.radius;
+    x.def = { ...x.def, rings: on ? { ...sat, inner: R * 1.4, outer: R * 2.4 } : undefined };
+  });
+};
+// the plain number rows of the structure page: albedo, greenhouse, air density, ring edges
+const PP = {
+  albedo: { get: (b) => tempOf(b).A, set: (b, v) => { b.albedo = Math.max(0, Math.min(1, v)); }, label: 'zmiana albedo', live: true },
+  gh: { get: (b) => tempOf(b).gh, set: (b, v) => { b.gh = Math.max(0, v); }, label: 'zmiana efektu cieplarnianego', live: true },
+  atmo: { get: (b) => Math.log10(b.atmF || 1), shown: (b) => (ATMOS.find((a) => a.k === atmoOf(b))?.p || 0) * (b.atmF || 1), parse: (b, v) => Math.log10(v / (ATMOS.find((a) => a.k === atmoOf(b))?.p || 1)),
+    commit: (b, v) => setAtmo(atmoOf(b), Math.pow(10, Math.max(-2, Math.min(2, v)))) },
+  ringIn: { get: (b) => b.def.rings ? b.def.rings.inner / b.def.radius : 0, commit: (b, v) => editBody('zmiana pierścieni', (x) => { const r = x.def.rings; x.def = { ...x.def, rings: { ...r, inner: Math.max(1.02, Math.min(v, r.outer / x.def.radius - 0.05)) * x.def.radius } }; }) },
+  ringOut: { get: (b) => b.def.rings ? b.def.rings.outer / b.def.radius : 0, commit: (b, v) => editBody('zmiana pierścieni', (x) => { const r = x.def.rings; x.def = { ...x.def, rings: { ...r, outer: Math.max(v, r.inner / x.def.radius + 0.05) * x.def.radius } }; }) },
+};
+document.querySelectorAll('[data-pp]').forEach((row) => {
+  const k = row.dataset.pp, d = PP[k], sl = row.querySelector('.el-sl'), inp = row.querySelector('.el-in');
+  let held = false;
+  sl.addEventListener('pointerdown', () => { if (d.live && !held) { held = true; pushUndo(d.label); } });
+  sl.addEventListener('input', () => {
+    const b = focus; if (!b) return;
+    if (d.live) { if (!held) { held = true; pushUndo(d.label); } d.set(b, +sl.value); refreshEditor(true); }
+    else inp.value = fmtIn(d.shown ? d.shown({ ...b, atmF: Math.pow(10, +sl.value) }) : +sl.value, 3);
+  });
+  sl.addEventListener('change', () => { if (d.live) held = false; else d.commit(focus, +sl.value); });
+  inp.onchange = () => {
+    const b = focus; let v = num(inp.value); if (!isFinite(v)) { refreshEditor(true); return; }
+    if (d.parse) v = d.parse(b, v);
+    if (d.live) { pushUndo(d.label); d.set(b, v); refreshEditor(true); } else d.commit(b, v);
+  };
+});
+
+// ---- refresh: the visible page only, never a field that is being typed in or a slider that is held
+function setVal(el, v) { if (el && document.activeElement !== el) el.value = v; }
+function rowsHtml(rows) { return rows.map(([k, v]) => `<tr><td>${k}</td><td>${v}</td></tr>`).join(''); }
+function refreshEditor(force) {
+  const b = focus; if (!b || !b.vis) return;
+  if (!force && activeTab !== 'obj') return;
+  const subs = subsFor(b);
+  document.querySelectorAll('#objSeg button').forEach((x) => { x.style.display = subs[x.dataset.sub] ? '' : 'none'; });
+  if (!subs[ED.sub]) { showSub('gen'); return; }
+  const i = b.index;
+  if (ED.sub === 'gen') {
+    const bh = b.blackHole, probe = b.def.type === 'probe';
+    document.querySelector('[data-q=rad]').style.display = bh ? 'none' : '';
+    document.querySelector('[data-q=rho]').style.display = bh || probe ? 'none' : '';
+    document.querySelectorAll('[data-lock]').forEach((x) => { x.style.display = bh || probe ? 'none' : ''; });
+    $('diamNote').textContent = bh ? '' : `· średnica ${fmtDist(sim.rad[i] * 2)}`;
+    setVal($('rhoInput'), fmtIn(rhoOf(sim.gm[i], sim.rad[i]), 4));
+    $('burstBtn').disabled = b.star || bh || probe;
+    $('moonsBtn').disabled = b.star || bh || probe || sim.rad[i] < 50;
+    $('planetsBtn').disabled = !(b.star || bh);
+    $('moonsBtn').style.display = b.star || bh ? 'none' : ''; $('planetsBtn').style.display = b.star || bh ? '' : 'none';
+    $('ringsBtn').disabled = b.star || bh || probe;
+    $('ringsBtn').querySelector('span').textContent = b.def.rings ? 'Usuń pierścienie' : 'Pierścienie';
+  } else if (ED.sub === 'orb') {
+    const c = curElements(b), p = c?.p;
+    buildParentSelect();
+    $('autoOrbitBtn').disabled = !p;
+    const canEq = !!(p && poleOf(p));
+    document.querySelectorAll('#orbRef button').forEach((x) => {
+      x.classList.toggle('active', x.dataset.ref === (c ? c.F.kind : 'ecl'));
+      if (x.dataset.ref === 'eq') { x.disabled = !canEq; x.textContent = p && canEq ? `Równik: ${p.name}` : 'Równik ciała'; }
+    });
+    $('orbEls').classList.toggle('off', !c);
+    $('orbHint').textContent = !p ? 'To ciało niczego nie okrąża (jest najcięższe w swoim otoczeniu). Wybierz poniżej ciało, wokół którego ma krążyć.'
+      : c.el.e >= 1 ? `Tor otwarty (hiperbola): ${b.name} ucieka od ${p.name}. Zmniejsz mimośród poniżej 1, aby go związać.`
+        : 'Przeciągaj suwaki, aby zmieniać orbitę na żywo. Każda zmiana to jeden krok cofania (Ctrl+Z).';
+    for (const row of document.querySelectorAll('#orbEls .el-row')) {
+      const key = row.dataset.el, inp = row.querySelector('.el-in'), sl = row.querySelector('.el-sl'), unit = row.querySelector('.el-unit');
+      if (!c) { setVal(inp, '—'); continue; }
+      const held = elDrag && document.activeElement === sl;
+      const d = elDisplay(key, c.el, p);
+      if (unit && document.activeElement !== unit) unit.value = d.u;
+      const hyper = c.el.e >= 1;
+      row.classList.toggle('off', hyper && (key === 'P' || key === 'M'));
+      if (!held) setVal(inp, hyper && key === 'P' ? '∞' : fmtIn(d.v, 6));
+      if (sl && !held) sl.value = d.v;
+    }
+    if (c) {
+      const el = c.el, { r, v } = relState(b, p);
+      const rows = [['Odległość teraz', fmtDist(len(r))], ['Prędkość względem ' + p.name, fmtSpeed(len(v))], [el.e < 1 ? 'Perycentrum / apocentrum' : 'Perycentrum', el.e < 1 ? `${fmtDist(el.rp)} / ${fmtDist(el.ra)}` : fmtDist(el.rp)]];
+      if (el.rp < sim.rad[p.index] + sim.rad[i]) rows.push(['Uwaga', `<b class="warn">orbita przecina ${p.name}: zderzenie</b>`]);
+      const rh = aliveB(p.primary) ? hillRadius(p) : 0;
+      if (rh > 0 && el.e < 1 && el.ra > rh * 0.5) rows.push(['Stabilność', `<b class="warn">apocentrum poza połową sfery Hilla ${p.name} (${fmtDist(rh)})</b>`]);
+      $('orbRows').innerHTML = rowsHtml(rows);
+    } else $('orbRows').innerHTML = '';
+  } else if (ED.sub === 'rot') {
+    const s = spinNow(b), { N, what } = tiltRefNormal(b);
+    const S = scale(s.P, Math.sign(s.per || 1)), tilt = angleDeg(S, N);
+    const per = Math.abs(s.per), u = $('dayUnit').value;
+    setVal($('dayInput'), isFinite(per) ? fmtIn(per / { h: 3600, d: 86400, m: 60 }[u], 6) : '∞');
+    setVal($('tiltInput'), fmtIn(tilt, 4)); if (document.activeElement !== $('tiltSl')) $('tiltSl').value = tilt;
+    $('tiltRef').textContent = what;
+    $('rotLock').checked = !!s.locked;
+    const off = !!s.locked;
+    $('dayInput').disabled = $('dayLive').disabled = $('tiltInput').disabled = $('tiltSl').disabled = off;
+    document.querySelectorAll('[data-day],[data-tilt]').forEach((x) => { x.disabled = off; });
+    $('rotHint').textContent = s.locked ? `Obrót synchroniczny: ${b.name} obraca się raz na obieg i zwraca zawsze tę samą stronę do ${orbParent(b)?.name || 'ciała centralnego'}.`
+      : s.real && !b.spin ? 'Teraz: prawdziwy obrót według IAU. Zmiana doby lub osi zastąpi go Twoimi wartościami.' : 'Doba i nachylenie osi zmieniają obrót kuli na żywo.';
+    const rows = [['Kierunek obrotu', !isFinite(per) ? 'brak obrotu' : tilt > 90 ? 'wsteczny' : 'prosty'], ['Prędkość na równiku', isFinite(per) ? fmtSpeed(2 * Math.PI * sim.rad[i] / per) : '0 m/s']];
+    if (isFinite(per) && per > 0) { const g = sim.gm[i] / sim.rad[i] ** 2, w = 2 * Math.PI / per, cf = w * w * sim.rad[i]; rows.push(['Siła odśrodkowa / grawitacja', fmtNum(cf / g * 100) + ' %' + (cf > g ? ' <b class="warn">rozpada się</b>' : '')]); }
+    $('rotRows').innerHTML = rowsHtml(rows);
+    $('rotReset').style.display = b.spin || b.lockRot != null ? '' : 'none';
+  } else if (ED.sub === 'phys') {
+    const comp = compOf(b);
+    $('compNote').textContent = comp.known && !b.comp ? 'szacunek z literatury' : b.comp ? 'Twoje wartości' : 'szacunek z gęstości';
+    $('compBar').innerHTML = COMP.map((c) => `<i style="width:${(comp[c.k] * 100).toFixed(2)}%;background:${c.c}" title="${c.name}"></i>`).join('');
+    for (const row of document.querySelectorAll('.comp-row')) {
+      const k = row.dataset.comp, sl = row.querySelector('.el-sl');
+      setVal(row.querySelector('.el-in'), fmtIn(comp[k] * 100, 3));
+      if (document.activeElement !== sl) sl.value = comp[k] * 100;
+    }
+    const t = tempOf(b);
+    $('tempRows').innerHTML = rowsHtml([['Od gwiazd (równowagowa)', `${Math.round(t.Teq)} K`], ['Efekt cieplarniany', `+${Math.round(t.gh)} K`],
+      ...(t.extra ? [['Ciepło wewnętrzne (Twoje)', `${t.extra > 0 ? '+' : ''}${Math.round(t.extra)} K`]] : []), ...(t.flash > 1 ? [['Po zderzeniu / pływach', `+${Math.round(t.flash)} K`]] : []),
+      ['Powierzchnia', `<b>${Math.round(t.T)} K (${Math.round(t.T - 273.15)} °C)</b>${t.T > 1500 ? ' · stopiona' : t.T > 273 && t.T < 373 && atmoOf(b) !== 'none' ? ' · ciekła woda możliwa' : ''}`]]);
+    setVal($('tempInput'), String(Math.round(t.T)));
+    const ak = atmoOf(b);
+    document.querySelectorAll('#atmoSeg button').forEach((x) => x.classList.toggle('active', x.dataset.atmo === ak));
+    for (const row of document.querySelectorAll('[data-pp]')) {
+      const k = row.dataset.pp, d = PP[k], sl = row.querySelector('.el-sl');
+      const off = (k === 'atmo' && ak === 'none') || ((k === 'ringIn' || k === 'ringOut') && !b.def.rings);
+      row.classList.toggle('off', off);
+      if (off) { setVal(row.querySelector('.el-in'), '—'); continue; }
+      if (document.activeElement !== sl) sl.value = d.get(b);
+      setVal(row.querySelector('.el-in'), fmtIn(d.shown ? d.shown(b) : d.get(b), k === 'gh' ? 4 : 3));
+    }
+    $('ringOn').checked = !!b.def.rings;
+  }
+}
+// the general page keeps the old fill (mass, radius, speed) and adds units, density and locks
+{ const orig = fillEditor; fillEditor = function () {
+  orig();
+  const i = focus.index;
+  setVal($('massInput'), fmtIn(sim.gm[i] / G / M_UNIT[ED.mU], 6));
+  setVal($('radiusInput'), fmtIn(sim.rad[i] / R_UNIT[ED.rU], 6));
+  const p = aliveB(focus.primary) ? focus.primary : null;
+  setVal($('velInput'), fmtIn(p ? len(sub(sim.vel(i), sim.vel(p.index))) : len(sim.vel(i)), 6));
+}; }
+{ const orig = buildInfo; buildInfo = function () { orig(); syncLocks(); refreshEditor(true); }; }
+{ const orig = updateInfo; updateInfo = function () { orig(); if (!elDrag) refreshEditor(false); }; }
+syncLocks();
+showSub(ED.sub === 'look' || !ED.sub ? 'gen' : ED.sub);
+
+// ---- actions
+// Break the body into fragments that fly apart faster than its escape speed, plus a cloud of fine debris.
+function explodeBody(b) {
+  if (!aliveB(b) || b.star || b.blackHole || b.def.type === 'probe') return;
+  pushUndo('rozbicie: ' + b.name);
+  untrack(b); sim.snapshot();
+  const m = b.GM, R = b.radius, pos = [...b.pos], vel = [...b.vel], vEsc = Math.sqrt(2 * m / R);
+  const K = Math.max(6, Math.min(14, 190 - sim.n)), w = [];
+  for (let k = 1; k <= K; k++) w.push(Math.pow(k, -3 / 2.85) * (0.7 + 0.6 * Math.random()));
+  const wsum = w.reduce((a, c) => a + c, 0), rho = m / R ** 3, nb = [];
+  const golden = Math.PI * (3 - Math.sqrt(5));
+  for (let k = 0; k < K; k++) {
+    const mk = m * 0.85 * w[k] / wsum, rk = Math.cbrt(mk / rho);
+    const z = 1 - 2 * (k + 0.5) / K, rr = Math.sqrt(1 - z * z), ph = k * golden;
+    const dir = norm(add([rr * Math.cos(ph), rr * Math.sin(ph), z], scale(randomUnit(), 0.15)));
+    const off = scale(dir, R * 2 + rk);
+    const def = { id: 'frag' + Date.now() + '_' + (++fragCounter), name: `${b.name}: odłamek ${k + 1}`, type: 'custom', GM: mk, radius: rk, color: b.color,
+      texture: b.def.texture, procedural: b.def.texture ? undefined : (b.def.procedural || { base: '#7a6a5a', light: '#cdbca8', dark: '#3a2e24', craters: 0.5 }) };
+    nb.push(makeBody(def, add(pos, off), add(vel, add(scale(dir, vEsc * (1.15 + 0.6 * Math.random())), scale(randomUnit(), vEsc * 0.08))), { gen: (b.gen || 0) + 1, heat: 0.7 }));
+  }
+  for (let k = 0; k < 4000; k++) { const d = randomUnit(); debris.add(add(pos, scale(d, R * (0.5 + 1.5 * Math.random()))), add(vel, scale(d, vEsc * (0.8 + 1.4 * Math.random()))), 0.06 + 0.1 * Math.random()); }
+  addFlash(pos, R * 25, new THREE.Color(6, 4, 2.5));
+  const wasFocus = focus === b;
+  detachVisual(b); sim.removeBody(b);
+  sim.addBodies(nb); nb.forEach(attachVisual);
+  if (wasFocus) { focus = nb[0]; transition = null; cam.distT = Math.max(cam.distT, R * 12); }
+  afterStructureChange();
+  toast(`${b.name} rozbity na ${K} odłamków i chmurę pyłu (prędkość ucieczki ${fmtSpeed(vEsc)})`);
+}
+// A sphere of light leaving the body at c, fixed in space where it was sent from; the label shows light travel time.
+const pulseMat = () => new THREE.ShaderMaterial({
+  transparent: true, depthWrite: false, side: THREE.DoubleSide, blending: THREE.AdditiveBlending,
+  uniforms: { uC: { value: new THREE.Color(0.75, 0.88, 1) }, uA: { value: 1 } },
+  vertexShader: `#include <common>
+    #include <logdepthbuf_pars_vertex>
+    varying vec3 vN; varying vec3 vV;
+    void main() { vec4 mv = modelViewMatrix * vec4(position, 1.0); vN = normalize(normalMatrix * normal); vV = normalize(-mv.xyz);
+      gl_Position = projectionMatrix * mv;
+      #include <logdepthbuf_vertex>
+    }`,
+  fragmentShader: `#include <logdepthbuf_pars_fragment>
+    uniform vec3 uC; uniform float uA; varying vec3 vN; varying vec3 vV;
+    void main() {
+      #include <logdepthbuf_fragment>
+      float f = 1.0 - abs(dot(normalize(vN), normalize(vV)));
+      gl_FragColor = vec4(uC * (0.035 + 0.9 * pow(f, 4.0)) * uA, 1.0);
+    }`,
+});
+const PULSE_GEO = new THREE.SphereGeometry(1, 96, 48);
+function lightPulse(b) {
+  if (!aliveB(b)) return;
+  if (pulses.length >= 4) removePulse(pulses[0]);
+  const mesh = new THREE.Mesh(PULSE_GEO, pulseMat()); mesh.frustumCulled = false; mesh.renderOrder = 5;
+  scene.add(mesh);
+  const el = document.createElement('div'); el.className = 'pulse-label'; $('labels').appendChild(el);
+  pulses.push({ p0: [...sim.pos(b.index)], t0: simTime, r0: sim.rad[b.index], mesh, el, name: b.name });
+  toast(`Błysk światła z: ${b.name}. Sfera rośnie z prędkością światła w czasie symulacji (przyspiesz czas, aby ją zobaczyć).`);
+}
+function removePulse(p) { scene.remove(p.mesh); p.mesh.material.dispose(); p.el.remove(); pulses.splice(pulses.indexOf(p), 1); }
+const _pv = new THREE.Vector3(), _pr = new THREE.Vector3();
+function updatePulses() {
+  for (const p of [...pulses]) {
+    const dt = (simTime - p.t0) / 1000, R = p.r0 + dt * C_KMS;
+    if (dt < 0 || R > 3e15) { removePulse(p); continue; } // went back before the flash, or past ~300 light years
+    toThree(sub(p.p0, origin), p.mesh.position); p.mesh.scale.setScalar(Math.max(R, 1e-3));
+    const camD = camera.position.distanceTo(p.mesh.position);
+    p.mesh.material.uniforms.uA.value = Math.min(1, Math.max(0.15, 3 * R / Math.max(camD, 1)));
+    _pr.setFromMatrixColumn(camera.matrixWorld, 1); // label at the top edge of the sphere as seen from the camera
+    _pv.copy(p.mesh.position).addScaledVector(_pr, R).project(camera);
+    const vis = _pv.z < 1 && Math.abs(_pv.x) < 1.2 && Math.abs(_pv.y) < 1.2;
+    p.el.style.display = vis ? '' : 'none';
+    if (vis) {
+      p.el.style.transform = `translate(${((_pv.x + 1) / 2 * window.innerWidth).toFixed(1)}px, ${((1 - _pv.y) / 2 * window.innerHeight).toFixed(1)}px) translate(-50%, -150%)`;
+      if (frame % 6 === 0) p.el.textContent = `światło z ${p.name}: ${fmtTime(Math.max(dt, 0))} · ${fmtDist(R)}`;
+    }
+  }
+}
+function clearPulses() { while (pulses.length) removePulse(pulses[0]); }
+// a few moons on circular orbits in the equatorial plane, between the Roche limit and a third of the Hill sphere
+function addMoons(b) {
+  if (!aliveB(b) || b.star || b.blackHole) return;
+  const i = b.index, R = sim.rad[i], rh = hillRadius(b);
+  const aMin = Math.max(3 * R, rocheLimit(b) * 1.4), aMax = rh > 0 ? rh * 0.33 : 120 * R;
+  if (aMax < aMin * 1.6) { toast(`${b.name} ma za małą sferę Hilla (${fmtDist(rh)}), aby utrzymać księżyce`); return; }
+  pushUndo('księżyce dla: ' + b.name);
+  const P = poleOf(b) || [0, 0, 1], { Q, R: Rb } = spinBasis(norm(P));
+  const N = 3, have = sim.bodies.filter((x) => x.name.startsWith(b.name + ' ')).length;
+  const ROMAN = ['I', 'II', 'III', 'IV', 'V', 'VI', 'VII', 'VIII', 'IX', 'X', 'XI', 'XII', 'XIII', 'XIV', 'XV'];
+  const PAL = [['#8c8580', '#cfc8c0', '#45403c'], ['#9a7d62', '#d8c0a0', '#4a3a2c'], ['#a9b4bf', '#e6eef5', '#56606a'], ['#7d6f60', '#bfb2a0', '#3a332c']];
+  for (let k = 0; k < N; k++) {
+    const a = aMin * Math.pow(aMax / aMin, (k + 0.3 + 0.4 * Math.random()) / N);
+    const r = Math.max(5, Math.min(2600, R * (0.03 + 0.09 * Math.random()))), rho = 1.8 + Math.random() * 1.6;
+    const gm = gmOf(r, rho), th = Math.random() * 2 * Math.PI, inc = (Math.random() - 0.5) * 0.06;
+    const u = add(scale(Q, Math.cos(th)), scale(Rb, Math.sin(th))), up = norm(P);
+    const rel = scale(norm(add(u, scale(up, inc))), a), vdir = norm(cross(up, u)), pal = PAL[(have + k) % PAL.length];
+    const vrel = scale(vdir, Math.sqrt((sim.gm[i] + gm) / a));
+    spawnPreset({ id: 'moonlet', name: 'Księżyc', GM: gm, radius: r, color: pal[1], procedural: { base: pal[0], light: pal[1], dark: pal[2], craters: 0.8 } }, rel, vrel, b, `${b.name} ${ROMAN[(have + k) % ROMAN.length]}`);
+  }
+  afterStructureChange();
+  toast(`Dodano ${N} księżyce wokół: ${b.name}`);
+}
+// a planetary system: rocky planets inside the snow line, giants outside, roughly evenly spaced in log distance
+function addPlanets(s) {
+  if (!aliveB(s) || !(s.star || s.blackHole)) return;
+  const i = s.index, m = sim.gm[i] / SUN_GM, L = s.blackHole ? 1 : Math.pow(m, m < 0.43 ? 2.3 : 4);
+  const rh = hillRadius(s), snow = 2.7 * AU * Math.sqrt(L);
+  let a = Math.max(0.35 * AU * Math.sqrt(L), sim.rad[i] * 8, s.blackHole ? sim.rad[i] * 1e4 : 0);
+  pushUndo('planety dla: ' + s.name);
+  const P = poleOf(s) || [0, 0, 1], { Q, R: Rb } = spinBasis(norm(P)), up = norm(P);
+  const have = sim.bodies.filter((x) => x.name.startsWith(s.name + ' ') && x.primary === s).length, letters = 'bcdefghijklmnop';
+  let n = 0;
+  for (let k = 0; k < 6; k++) {
+    if (rh > 0 && a > rh * 0.3) break;
+    const rocky = a < snow, src = rocky ? ['mars', 'earth', 'venus'][Math.floor(Math.random() * 3)] : ['jupiter', 'saturn', 'neptune'][Math.floor(Math.random() * 3)];
+    const pr = PRESETS.find((x) => x.id === src), f = rocky ? 0.4 + Math.random() * 1.8 : 0.3 + Math.random() * 1.4;
+    const gm = pr.GM * f, th = Math.random() * 2 * Math.PI, inc = (Math.random() - 0.5) * 0.05;
+    const u = add(scale(Q, Math.cos(th)), scale(Rb, Math.sin(th)));
+    const rel = scale(norm(add(u, scale(up, inc))), a), vrel = scale(norm(cross(up, u)), Math.sqrt((sim.gm[i] + gm) / a));
+    spawnPreset({ ...pr, GM: gm, radius: pr.radius * Math.cbrt(f) }, rel, vrel, s, `${s.name} ${letters[(have + k) % letters.length]}`);
+    n++;
+    a *= 1.6 + Math.random() * 0.6;
+  }
+  afterStructureChange();
+  toast(n ? `Dodano ${n} planet wokół: ${s.name}` : `Wokół ${s.name} nie ma miejsca na stabilne orbity`);
+}
+$('burstBtn').onclick = () => explodeBody(focus);
+$('ringsBtn').onclick = () => { $('ringOn').checked = !focus.def.rings; $('ringOn').onchange({ target: $('ringOn') }); };
+$('pulseBtn').onclick = () => lightPulse(focus);
+$('moonsBtn').onclick = () => addMoons(focus);
+$('planetsBtn').onclick = () => addPlanets(focus);
 
 // scenarios
 const api = {
@@ -1706,7 +2371,7 @@ $('myScenFile').onchange = async (e) => {
 renderMyScen();
 
 // view options
-const OPT = { optTiles: 'tiles', optBelt: 'belt', optKuiper: 'kuiper', optSmallOrbits: 'smallOrbits', optProbePaths: 'probePaths', optOrbits: 'orbits', optTrails: 'trails', optLabels: 'labels', optGrid: 'grid', optColl: 'collisions', optTidal: 'tidal', optBloom: 'bloom', optFlare: 'flare', optAtmo: 'atmo', optShadows: 'shadows', optPredict: 'predict', optHZ: 'hz', optHill: 'hill', optVectors: 'vectors', optRuler: 'ruler' };
+const OPT = { optTiles: 'tiles', optBelt: 'belt', optKuiper: 'kuiper', optOort: 'oort', optSmallOrbits: 'smallOrbits', optProbePaths: 'probePaths', optOrbits: 'orbits', optTrails: 'trails', optLabels: 'labels', optGrid: 'grid', optColl: 'collisions', optTidal: 'tidal', optBloom: 'bloom', optFlare: 'flare', optAtmo: 'atmo', optShadows: 'shadows', optPredict: 'predict', optHZ: 'hz', optHill: 'hill', optVectors: 'vectors', optRuler: 'ruler' };
 for (const [id, key] of Object.entries(OPT)) $(id).onchange = (e) => { S[key] = e.target.checked; applyOpts(); };
 function applyOpts() {
   saveView();
@@ -2120,13 +2785,16 @@ function updateVisuals(frame, dtReal, tSec) {
     // decades to centuries. The displayed value eases in, so nothing pops on or off in a single frame.
     if (b.heat0 != null) b.heat = b.heat0 * Math.exp(-Math.abs(simTime - b.heatT0) / 1000 / (b.heatTau || 3e4));
     else b.heat = (b.heat || 0) * Math.exp(-dtReal / 25);
+    if (b.heatHold) b.heat = Math.max(b.heat, b.heatHold); // temperature set in the editor: stays hot
     b.heatShow = (b.heatShow || 0) + (b.heat - (b.heatShow || 0)) * (1 - Math.exp(-dtReal / (b.heat > (b.heatShow || 0) ? 0.5 : 0.2)));
     if (b.rShow == null) b.rShow = sim.rad[i];
     b.rShow += (sim.rad[i] - b.rShow) * (1 - Math.exp(-dtReal / 0.8)); // radius grows smoothly after a merger
 
     let P, PM;
-    if (b.def.W0 !== undefined && frames[b.def.id]) ({ P, PM } = rotationAt(b.def, frames[b.def.id], days));
-    else if (b.def.locked && b.primary && sim.bodies.includes(b.primary)) {
+    const lockNow = b.lockRot || (b.def.locked && !b.spin && b.lockRot !== false);
+    if (b.spin && !b.lockRot) ({ P, PM } = spinOrient(b, simTime)); // edited in the rotation editor
+    else if (b.def.W0 !== undefined && frames[b.def.id] && !b.lockRot) ({ P, PM } = rotationAt(b.def, frames[b.def.id], days));
+    else if (lockNow && b.primary && sim.bodies.includes(b.primary)) {
       const j = b.primary.index;
       const rr = sub(sim.pos(j), sim.pos(i)), vv = sub(sim.vel(i), sim.vel(j));
       P = norm(cross(scale(rr, -1), vv));
@@ -2135,6 +2803,7 @@ function updateVisuals(frame, dtReal, tSec) {
       const ang = (days * 2 * Math.PI) % (2 * Math.PI);
       P = [0, 0, 1]; PM = [Math.cos(ang), Math.sin(ang), 0];
     }
+    b._P = P; b._PM = PM;
     toThree(PM, _a); toThree(P, _b); _c.crossVectors(_a, _b);
     _m.makeBasis(_a, _b, _c); v.mesh.quaternion.setFromRotationMatrix(_m);
     if (b.def.spinH) { // interstellar objects: ʻOumuamua tumbles end over end (8.67 h) while its spin axis precesses (54.5 h)
@@ -2742,10 +3411,11 @@ function syncFastMode() {
   if (!want) { if (fastOn) { sim.setKepler([]); fastOn = false; fastUltra = false; } return; }
   if (fastOn && ultra === fastUltra && frame - fastFrame < 30 && sim.n === fastN) return;
   computePrimaries();
-  const pairs = [], n = sim.n, gm = sim.gm;
+  const pairs = [], n = sim.n, gm = sim.gm, intr = fastIntruders();
   for (const b of sim.bodies) {
     const p = b.primary;
     if (!p || b.track || p.track || b.star || !sim.bodies.includes(p)) continue;
+    if (intr.length && perturbedBy(b, p, intr)) continue; // a black hole or star passing by: integrate it for real
     const i = b.index, j = p.index, mu = gm[i] + gm[j];
     // around the central star only small bodies (asteroids, comets, dwarf planets: they barely pull on anything) ride on
     // Kepler orbits; the planets stay N-body, except in the fastest mode when nothing but their star pulls on them much
@@ -2770,6 +3440,33 @@ function syncFastMode() {
   sim.setKepler(pairs); fastOn = true; fastUltra = ultra; fastFrame = frame; fastN = sim.n;
 }
 
+// Intruders that can upset Kepler orbits in fast mode: black holes, stars that are not part of a catalog system, and heavy or
+// unbound bodies that came from outside (a rogue planet). Each comes with how far it can move before the next re-check.
+function fastIntruders() {
+  const root = sim.bodies.find((b) => !b.primary && !b.track);
+  if (!root) return [];
+  const R = root.index, GR = sim.gm[R], out = [];
+  const horizon = (jumpGoal ? Math.min(jumpGoal.remaining, 86400 * 30) : Math.abs(warp) * 0.6); // sim seconds until the next re-check
+  for (const k of sim.bodies) {
+    const i = k.index;
+    if (k === root || k.track || sim.ghost[i] || k.def?.sysId) continue;
+    const gm = sim.gm[i], r = sub(sim.pos(i), sim.pos(R)), v = sub(sim.vel(i), sim.vel(R));
+    const unbound = dot(v, v) / 2 - (GR + gm) / len(r) >= 0;
+    if (k.blackHole || k.star || gm > 0.01 * GR || (unbound && gm > 1e-7 * GR)) out.push({ k, i, gm, reach: len(v) * horizon });
+  }
+  return out;
+}
+// tide of the intruders on b's orbit around p, relative to p's own pull, with each intruder moved as close as it can get
+function perturbedBy(b, p, intr) {
+  const i = b.index, j = p.index, r = sub(sim.pos(i), sim.pos(j)), R = len(r), own = sim.gm[j] / (R * R);
+  for (const q of intr) {
+    if (q.i === i || q.i === j) continue;
+    const d = Math.max(len(sub(sim.pos(q.i), sim.pos(j))) - q.reach, R * 1.5);
+    if (q.gm * ((1 / (d - R) ** 2) - 1 / (d * d)) > 1e-4 * own) return true;
+  }
+  return false;
+}
+
 // ================================================================ main loop
 let last = performance.now(), frame = 0, rateAvg = 0, surfUpFrame = -1;
 // CPU time per frame given to physics; shrinks when frames get slow so the view stays smooth at high time warp
@@ -2781,6 +3478,7 @@ function loop(now) {
   if (fms > 21) physBudget = Math.max(3, physBudget * 0.85); else if (fms < 18) physBudget = Math.min(12, physBudget + 0.25);
   let advanced = 0;
   try {
+    const swPre = swarmPre();
     if (jumpGoal) {
       syncFastMode();
       const did = sim.advance(jumpGoal.sign * Math.min(jumpGoal.remaining, timeRoom(jumpGoal.sign)), 45);
@@ -2796,6 +3494,7 @@ function loop(now) {
       debris.advance(sim, advanced);
       simTime += advanced * 1000;
     }
+    swarmPost(swPre);
     feedCaptured(advanced);
     updateProbes();
     applyObjDrag();
@@ -2816,7 +3515,7 @@ function loop(now) {
       updateBelts();
       updateGrid();
       drawDebris();
-      updateFlashes(dtReal); updateFx(dtReal);
+      updateFlashes(dtReal); updateFx(dtReal); updatePulses();
       updateSelectionUI();
       updateTools(dtReal);
     }
@@ -2847,7 +3546,7 @@ applyOpts();
 updateUndoButtons();
 initHD();
 $('driveBtn').onclick = () => { if (focus?.def?.probe) enterDrive(focus.def.probe); };
-window.__solar = { skyDebug: () => skyDebug(), get SET() { return SET; }, commitSettings: () => { commit(); }, get simTime() { return simTime; }, get rateAvg() { return rateAvg; }, get fastOn() { return fastOn; }, renderer, get drive() { return drive; }, enterDrive: (...a) => enterDrive(...a), exitDrive: () => exitDrive(false), enterWalk: (la, lo, id) => enterWalk(la, lo, '', bodyById(id)), latLonAt: (x, y, id) => latLonAt(x, y, bodyById(id)), get terrQ() { return terrQ; }, camPos: () => camera.position.toArray(), get terrains() { return terrains; }, focusNow: (id, d) => { const b = sim.bodies.find((x) => x.id === id); focus = b; transition = null; cam.dist = cam.distT = d || b.radius * 4; buildInfo(); }, sim, scene, get focus() { return focus; }, setFocus, cam, setWarp, togglePause, resetToDate, S, api, undo, redo, debris, composer, jump, get selection() { return selection; }, get pred() { return predShown; }, trip: { start: (id) => startTrip(id), get state() { return trip; }, lock: (id) => lockOn(id), scale: (i) => zoomToScale(i), get cosmos() { return cosmos; }, materialize: (id) => materialize(tripFind(id)) }, spawnCatalog: (id, rel) => { const b = spawnPreset(CATALOG.find((c) => c.id === id), rel || [0, 0, 0], [0, 0, 0]); afterStructureChange(); return b.id; }, get free() { return free; }, get walk() { return walk; }, walkSet: (o) => { if (walk) Object.assign(walk, o); }, get ground() { return ground; }, shipView: (x, y, z, rx, ry) => { shipGroup.position.set(x, y, z); if (free?.ship) { free.ship.fixView = [x, y, z, rx, ry]; } } };
+window.__solar = { skyDebug: () => skyDebug(), get SET() { return SET; }, commitSettings: () => { commit(); }, get simTime() { return simTime; }, get rateAvg() { return rateAvg; }, get fastOn() { return fastOn; }, renderer, get belts() { return belts; }, advanceRaw: (sec, chunk = 86400) => { let left = sec; while (left > 0) { const pre = swarmPre(); const d = sim.advance(Math.min(chunk, left), 1e9); debris.advance(sim, d); simTime += d * 1000; left -= d; processEvents(); swarmPost(pre); } }, spawnPresetAt: (id, rel, vel, refId) => { const b = spawnPreset(PRESETS.find((p) => p.id === id), rel, vel, bodyById(refId || 'sun')); afterStructureChange(); return b.id; }, get drive() { return drive; }, enterDrive: (...a) => enterDrive(...a), exitDrive: () => exitDrive(false), enterWalk: (la, lo, id) => enterWalk(la, lo, '', bodyById(id)), latLonAt: (x, y, id) => latLonAt(x, y, bodyById(id)), get terrQ() { return terrQ; }, camPos: () => camera.position.toArray(), get terrains() { return terrains; }, focusNow: (id, d) => { const b = sim.bodies.find((x) => x.id === id); focus = b; transition = null; cam.dist = cam.distT = d || b.radius * 4; buildInfo(); }, sim, scene, get focus() { return focus; }, setFocus, cam, setWarp, togglePause, resetToDate, S, api, undo, redo, debris, composer, jump, get selection() { return selection; }, get pred() { return predShown; }, trip: { start: (id) => startTrip(id), get state() { return trip; }, lock: (id) => lockOn(id), scale: (i) => zoomToScale(i), get cosmos() { return cosmos; }, materialize: (id) => materialize(tripFind(id)) }, spawnCatalog: (id, rel) => { const b = spawnPreset(CATALOG.find((c) => c.id === id), rel || [0, 0, 0], [0, 0, 0]); afterStructureChange(); return b.id; }, get free() { return free; }, get walk() { return walk; }, walkSet: (o) => { if (walk) Object.assign(walk, o); }, get ground() { return ground; }, shipView: (x, y, z, rx, ry) => { shipGroup.position.set(x, y, z); if (free?.ship) { free.ship.fixView = [x, y, z, rx, ry]; } } };
 // pre-compile the shaders used by collision fragments and flashes so the first impact does not hitch
 try {
   const warm = buildVisual({ id: 'frag_warm', gen: 1, radius: 1, color: '#c98a5a', GM: 1, def: { type: 'custom', procedural: { base: '#6b4a34', light: '#d8a070', dark: '#2a1a12', craters: 0.4 } } }, quality);
@@ -4431,6 +5130,7 @@ function buildInspector(list) {
       ${one ? `<button class="icon-btn" data-a="dup" title="Duplikuj (Ctrl+D)">${icon('copy')}</button>` : ''}
       ${one && !one.star ? `<button class="icon-btn" data-a="star" title="Zapal jako gwiazdę">${icon('star')}</button>` : ''}
       ${!one || !one.blackHole ? `<button class="icon-btn" data-a="bh" title="Zapadnij w czarną dziurę">${icon('hole')}</button>` : ''}
+      ${one ? `<button class="icon-btn" data-a="more" title="Wszystkie właściwości: orbita, obrót, skład, temperatura, atmosfera">${icon('edit')}</button>` : ''}
       <span class="ins-hint">${one && canDrag(one) ? 'Przeciągnij obiekt, aby go przesunąć' : one && one === focus ? 'Obiekt w centrum kamery' : 'Przeciągnij, aby przesunąć'}</span>
       <button class="icon-btn danger" data-a="del" title="Usuń (Del)">${icon('trash')}</button>
     </div>`;
@@ -4448,6 +5148,7 @@ function buildInspector(list) {
     const a = btn.dataset.a, L = selList();
     if (a === 'close') clearSelection();
     else if (a === 'focus') setFocus(one);
+    else if (a === 'more') { setFocus(one); selectTab('obj'); clearSelection(); }
     else if (a === 'stop' || a === 'rev' || a === 'circ') editMany({ stop: 'zatrzymanie', rev: 'odwrócenie ruchu', circ: 'orbita kołowa' }[a], L, velOp(a));
     else if (a === 'del') deleteBodies(L);
     else if (a === 'dup') { const f = focus; focus = one; duplicateFocus(); const nb = focus; focus = alive(f) ? f : nb; buildInfo(); selection.clear(); selection.add(nb); openInspector(); }
@@ -4678,6 +5379,7 @@ function surfaceLocal(host, latD, lonD) {
 }
 // mesh frame -> simulation frame of a rotating body at time t
 function hostAxes(host, t) {
+  if (host.spin && !host.lockRot) { const { P, PM } = spinOrient(host, t); return { X: PM, Y: P, Z: cross(PM, P) }; }
   const f = frames[host.def.id];
   if (host.def.W0 === undefined || !f) return { X: [1, 0, 0], Y: [0, 0, 1], Z: [0, -1, 0] };
   const { P, PM } = rotationAt(host.def, f, daysSinceJ2000(t));
@@ -4978,17 +5680,112 @@ function updateCometFx(b, v) {
   const cd = camera.position.distanceTo(v.group.position);
   coma.material.opacity = Math.min(1, 0.15 + act) * THREE.MathUtils.smoothstep(cd, cs * 0.04, cs * 0.5);
 }
-const belts = { main: buildBelt('main', 9000), trojan: buildBelt('trojan', 2600), kuiper: buildBelt('kuiper', 14000) };
-for (const p of Object.values(belts)) scene.add(p);
+// ================================================================ belts and clouds of small particles
+// With WebGL2 float render targets every belt is a GPU swarm (swarm.js): Kepler orbits while nothing disturbs them,
+// direct integration under black holes, stars and passing planets when something does. Without them: fixed Kepler orbits.
+const BELTS = { main: [9000, 0.75, 0.45, 4.6], trojan: [2600, 0.75, 0.45, 5.6], kuiper: [14000, 2.0, 0.45, 210], oort: [24000, 1.3, 0.3, 1.0e5] }; // count, alpha, dim, outer edge (AU)
+swarmsOn = swarmSupported(renderer);
+for (const [k, [n, alpha, dim, rMax]] of Object.entries(BELTS)) {
+  belts[k] = swarmsOn ? new Swarm(renderer, { ...beltData(k, n), alpha, dim, rMax }) : { points: buildBelt(k, n) };
+  scene.add(belts[k].points);
+}
+const simDay = () => (simTime - Date.UTC(2000, 0, 1, 12)) / 86400000;
+function resetSwarms() {
+  if (!swarmsOn) return;
+  for (const w of Object.values(belts)) w.reset();
+  swState.host = null; swState.day = null; swState.last = null;
+}
+// The attractors for this frame, positions taken before the physics step: every massive body bound to the host with less
+// than 1% of its mass (planets) pulls only within a few Hill radii (the undisturbed belts already are their equilibrium
+// orbits); everything else (stars, black holes, unbound or heavy bodies) pulls everywhere, ranked by its tide on the host.
+function swarmPre() {
+  if (!swarmsOn) return null;
+  let host = swState.host;
+  if (!host || !sim.bodies.includes(host)) {
+    const sun = bodyById('sun');
+    if (sun && !swState.last) host = sun;
+    else if (swState.last) { // the host is gone (swallowed, merged): hand the swarms to whatever pulls hardest where it was
+      let best = null, bs = 0;
+      for (const b of sim.bodies) { if (b.track) continue; const s = sim.gm[b.index] / Math.max(1, len(sub(sim.pos(b.index), swState.last.pos))) ** 2; if (s > bs) { bs = s; best = b; } }
+      host = best;
+    } else host = null;
+    if (!host) return null;
+    if (swState.last && swState.day !== null && host !== swState.host) {
+      const L = swState.last, k = 86400 / AU;
+      const shift = scale(sub(L.pos, sim.pos(host.index)), 1 / AU), shiftV = scale(sub(L.vel, sim.vel(host.index)), k);
+      const at = swarmAttractors(host), d = swState.day;
+      for (const w of Object.values(belts)) w.step(d, d, sim.gm[host.index] / SW_GM, at.map((a) => ({ ...a, p0: a.p1 })), { force: true, shift, shiftV, gmHost0: L.gm / SW_GM });
+    }
+    swState.host = host;
+  }
+  const h = host.index, HP = sim.pos(h);
+  return { host, list: swarmPick(host).map((b) => ({ b, p0: scale(sub(sim.pos(b.index), HP), 1 / AU) })) };
+}
+function swarmPick(host) {
+  const h = host.index, GMH = sim.gm[h], HP = sim.pos(h), HV = sim.vel(h), loc = [], glob = [];
+  for (const b of sim.bodies) {
+    const i = b.index;
+    if (i === h || b.track || sim.ghost[i]) continue;
+    const gm = sim.gm[i];
+    if (!(gm > GMH * 1e-9)) continue;
+    const r = sub(sim.pos(i), HP), D = len(r), v = sub(sim.vel(i), HV);
+    if (gm < 0.01 * GMH && !b.star && !b.blackHole && dot(v, v) / 2 - (GMH + gm) / D < 0) loc.push([b, gm, D]);
+    else glob.push([b, gm / (D * D * D), D]);
+  }
+  loc.sort((a, b) => b[1] - a[1]);
+  const L = loc.slice(0, 8);
+  // a moon inside a planet's Hill sphere moves with the planet: it is not an intruder even when it is unbound from the host
+  const moon = ([b, , D]) => !b.star && !b.blackHole && sim.gm[b.index] < 0.01 * GMH && L.some(([p, gm, Dp]) => gm > sim.gm[b.index] && len(sub(sim.pos(b.index), sim.pos(p.index))) < Dp * Math.cbrt(gm / (3 * GMH)) && D > 0);
+  const G = glob.filter((x) => !moon(x)).sort((a, b) => b[1] - a[1]);
+  return [...G.slice(0, SW_MAXA - L.length), ...L].map((x) => x[0]);
+}
+function swarmAttractors(host, pre) {
+  const h = host.index, GMH = sim.gm[h], HP = sim.pos(h), out = [];
+  for (const { b, p0 } of pre?.list || swarmPick(host).map((b) => ({ b, p0: null }))) {
+    if (!sim.bodies.includes(b)) continue;
+    const i = b.index, gm = sim.gm[i], p1 = scale(sub(sim.pos(i), HP), 1 / AU);
+    const D = len(p1);
+    const local = gm < 0.01 * GMH && !b.star && !b.blackHole && !swGlobal(b, host);
+    const cap = (b.blackHole ? Math.max(sim.rad[i] * 2, b.capR || 0) : sim.rad[i]) / AU;
+    out.push({ p0: p0 || p1, p1, gm: gm / SW_GM, cap, hill: local ? D * Math.cbrt(gm / (3 * GMH)) : 0 });
+  }
+  return out;
+}
+function swGlobal(b, host) {
+  const i = b.index, h = host.index, D = len(sub(sim.pos(i), sim.pos(h))), v = sub(sim.vel(i), sim.vel(h));
+  return dot(v, v) / 2 - (sim.gm[h] + sim.gm[i]) / D >= 0;
+}
+function swarmPost(pre) {
+  if (!pre || !sim.bodies.includes(pre.host)) return;
+  const host = pre.host, h = host.index, day = simDay();
+  const at = swarmAttractors(host, pre);
+  if (swState.day === null) swState.day = day;
+  const fresh = Object.values(belts).some((w) => w.fresh);
+  if (day !== swState.day || fresh) {
+    const gmH = sim.gm[h] / SW_GM, maxSub = physBudget < 6 ? 32 : 64;
+    for (const [k, w] of Object.entries(belts)) {
+      // a belt is "disturbed" (and stays visible from farther away) once a global attractor's tide reaches its edge
+      if (!w.disturbed) for (const a of at) if (!a.hill) { const D = len(a.p1), R = w.rMax; if (D <= R * 1.05 || a.gm * (1 / (D - R) ** 2 - 1 / (D * D)) > 1e-3 * gmH / (R * R)) { w.disturbed = true; break; } }
+      void k;
+      w.step(swState.day, day, gmH, at, { maxSub });
+    }
+    swState.day = day;
+  }
+  swState.last = { pos: sim.pos(h), vel: sim.vel(h), gm: sim.gm[h] };
+}
 function updateBelts() {
-  const sun = bodyById('sun');
-  const days = (simTime - Date.UTC(2000, 0, 1, 12)) / 86400000;
-  for (const [k, p] of Object.entries(belts)) {
-    p.visible = !!sun && (k === 'kuiper' ? S.kuiper : S.belt) && daySky < 0.4 && len(sub(camAbsKm, sim.pos(sun.index))) < 3e12; // unresolved beyond a few light-months
+  const host = swarmsOn ? swState.host : bodyById('sun');
+  for (const [k, w] of Object.entries(belts)) {
+    const p = w.points, on = k === 'kuiper' ? S.kuiper : k === 'oort' ? S.oort : S.belt;
+    const reach = k === 'oort' ? 4e14 : w.disturbed ? 3e13 : 3e12; // unresolved beyond a few light-months (the Oort cloud: a few light-years)
+    p.visible = !!host && sim.bodies.includes(host) && on && daySky < 0.4 && len(sub(camAbsKm, sim.pos(host.index))) < reach;
     if (!p.visible) continue;
-    toThree(sub(sim.pos(sun.index), origin), p.position);
-    p.material.uniforms.uDays.value = days;
-    p.material.uniforms.uPx.value = renderer.getPixelRatio();
+    toThree(sub(sim.pos(host.index), origin), p.position);
+    const u = p.material.uniforms;
+    // seen from inside, the Oort cloud would only sprinkle false stars over the sky: it fades in once the camera is out among it
+    if (k === 'oort') { const c = len(sub(camAbsKm, sim.pos(host.index))) / AU; u.uAlpha.value = BELTS.oort[1] * THREE.MathUtils.smoothstep(c, 600, 4000); p.visible = u.uAlpha.value > 0.01; }
+    if (u.uDays) u.uDays.value = simDay();
+    u.uPx.value = renderer.getPixelRatio();
   }
 }
 restoreView();
