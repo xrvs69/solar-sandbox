@@ -959,3 +959,6 @@ body.dock-panels #left .pn-grip, body.dock-panels #right .pn-grip { display: non
 .pn.pn-dock-right { border-radius: var(--r-md) 0 0 var(--r-md); border-right: 0; }
 .pn.pn-dock-top { border-radius: 0 0 var(--r-md) var(--r-md); border-top: 0; }
 .pn.pn-dock-bottom { border-radius: var(--r-md) var(--r-md) 0 0; border-bottom: 0; }
+
+/* scrolling panes keep the scrollbar's place even when the content fits, so switching tabs never shifts the layout */
+.pane, #right .pane, #catList, #tripList, #scenList, #myScenList, #catDetail, .settings-body { scrollbar-gutter: stable; }

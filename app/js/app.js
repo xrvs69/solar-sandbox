@@ -5252,7 +5252,7 @@ function showFreeHud(n) {
 
 // ================================================================ the universe beyond: cosmic layers and the scale chip
 let cosmos = null, cosmosSky = 1, camAbsKm = [0, 0, 0], zoomAnim = null;
-setTimeout(() => { try { cosmos = buildCosmos($('labels'), (id) => { selectTab('trip'); tripSelect('c:' + id); }); scene.add(cosmos.root); } catch (e) { console.error(e); } }, 900);
+setTimeout(() => { try { cosmos = buildCosmos($('labels'), (id) => { selectTab('trip'); tripSelect('c:' + id); }); cosmos.setRenderer(renderer); scene.add(cosmos.root); } catch (e) { console.error(e); } }, 900);
 function updateCosmos() {
   const cp = camera.position;
   camAbsKm = [origin[0] + cp.x, origin[1] - cp.z, origin[2] + cp.y];
@@ -5266,7 +5266,7 @@ function updateCosmos() {
   }
   if (cosmos) {
     const W = window.innerWidth, H = window.innerHeight, focal = H * pixelRatio / (2 * Math.tan(THREE.MathUtils.degToRad(camera.fov / 2)));
-    setCosmicTime((simTime - Date.UTC(2000, 0, 1, 12)) / 3.15576e10);
+    setCosmicTime(window.__cosmicT ?? (simTime - Date.UTC(2000, 0, 1, 12)) / 3.15576e10); // __cosmicT: test hook
     cosmosSky = cosmos.update(camera, origin, camAbsKm, focal, pixelRatio, W, H).sky;
   }
   if (frame % 10 === 0) {
