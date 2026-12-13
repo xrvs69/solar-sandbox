@@ -157,7 +157,7 @@ label.chk kbd { margin-left: auto; }
   height: 16px; line-height: 14px; padding: 0 5px; border: 1px solid rgba(108, 199, 255, .4); border-radius: 4px; }
 .slider-row { display: flex; align-items: center; gap: var(--s2); height: var(--h-sm); }
 .slider-row input[type=range] { flex: 1; min-width: 0; }
-.slider-row .step { flex: none; width: var(--h-sm); height: var(--h-sm); min-width: 0; padding: 0; border-radius: var(--r-md); font-size: 16px; line-height: 1; color: #c9d3e3; }
+.slider-row .step { flex: none; width: var(--h-sm); height: var(--h-sm); min-width: 0; padding: 0; border-radius: var(--r-md); font-size: 16px; line-height: 1; color: var(--text); }
 .pop-edit { display: none; position: absolute; left: var(--s4); right: var(--s4); bottom: calc(100% + 14px); padding: var(--s3); gap: var(--s2); align-items: center; z-index: 5;
   background: rgba(13, 17, 27, .97); border: 1px solid var(--line-2); border-radius: var(--radius); box-shadow: 0 12px 30px rgba(0,0,0,.5); }
 .pop-edit.show { display: flex; }
@@ -220,13 +220,13 @@ label.chk kbd { margin-left: auto; }
 button { display: inline-flex; align-items: center; justify-content: center; gap: 7px; }
 button:active { transform: translateY(0.5px); }
 button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
-.icon-btn { width: 34px; height: 34px; padding: 0; border-radius: 9px; color: #c9d3e3; }
+.icon-btn { width: 34px; height: 34px; padding: 0; border-radius: 9px; color: var(--text); }
 .icon-btn .ico { width: 18px; height: 18px; }
 .icon-btn.active { color: var(--accent); }
 .obj-head .icon-btn { width: 30px; height: 30px; background: transparent; }
 
 .actions { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; }
-.actions .act { flex-direction: column; gap: 5px; padding: 9px 4px 7px; font-size: 11px; color: #cfd8e6; border-radius: 10px; }
+.actions .act { flex-direction: column; gap: 5px; padding: 9px 4px 7px; font-size: 11px; color: var(--text); border-radius: 10px; }
 .actions .act .ico { width: 20px; height: 20px; }
 .actions .act:disabled { opacity: .38; cursor: default; }
 .actions .act:disabled:hover { background: var(--bg-2); border-color: var(--line); }
@@ -252,7 +252,7 @@ label.switch input:checked::after { transform: translateX(14px); background: #ff
   background: rgba(16, 21, 33, .96); border: 1px solid var(--line-2); color: var(--text); font-size: 12px; padding: 5px 9px; border-radius: 7px;
   box-shadow: 0 6px 20px rgba(0,0,0,.4); max-width: 280px; }
 #tip.show { opacity: 1; transform: none; }
-.tb-actions button { color: #c9d3e3; }
+.tb-actions button { color: var(--text); }
 
 /* --------------------------------------------------------- v0.4: catalogue, appearance, calendar, settings */
 .tabs button { font-size: 12.5px; padding: 6px 2px; }
@@ -692,3 +692,62 @@ label.switch:hover > span { color: #fff; }
   color: #d9ecff; background: rgba(11, 15, 24, .72); border: 1px solid rgba(160, 200, 255, .25); border-radius: 99px; height: 20px; line-height: 18px; padding: 0 var(--s2); }
 .field .row .unit-sel { width: 72px; }
 .field .row .lock-btn { width: var(--h-md); height: var(--h-md); }
+/* rows of scrolling lists keep their full height (buttons may shrink to 0 since v0.20, which squeezed the catalogue) */
+#catList > *, #tripList > *, #scenList > *, #myScenList > * { flex: none; }
+
+/* window colours from Settings > Kolory okien (applyTheme sets the tokens) */
+:root { --field: rgba(0, 0, 0, 0.35); --panel-blur: 16px; }
+.panel { backdrop-filter: blur(var(--panel-blur)) saturate(1.2); }
+#titlebar { background: var(--bg); backdrop-filter: blur(var(--panel-blur)); }
+input, select, textarea { background: var(--field); color: var(--text); }
+.actions .act { color: var(--text); }
+.settings-card { background: var(--bg-solid); }
+.settings-tabs { margin: 0 var(--s5) var(--s3); }
+.settings-tabs button { padding: 0 4px; }
+.settings-body { min-height: 360px; }
+#setThemePresets { margin-bottom: var(--s2); }
+/* plain value sliders (v0.21.1): the thumb stands at the value itself, no ÷/× scale */
+.live.abs { grid-template-columns: 1fr; }
+.live.abs b { display: none; }
+.live.abs input[type=range]::-webkit-slider-runnable-track { background: linear-gradient(90deg, rgba(var(--accent-rgb, 108,199,255), .55), rgba(var(--accent-rgb, 108,199,255), .15)); }
+.el-row .el-live { grid-column: 1 / -1; }
+#dayLive { margin-top: var(--s2); }
+
+/* icon tabs (v0.21.1): icon above a short name, accent bar under the open one; same look in the side panel,
+   on the object pages and in Settings */
+.itabs { display: flex; gap: 2px; padding: var(--s1) var(--s2) 0; border-bottom: 1px solid var(--line); background: none; border-radius: 0; }
+.itabs button { flex: 1 1 0; min-width: 0; height: 50px; padding: 6px 2px 5px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px;
+  border: 0; border-radius: var(--r-sm) var(--r-sm) 0 0; background: transparent; color: var(--dim); position: relative; box-shadow: none; }
+.itabs button .ico { width: 19px; height: 19px; stroke-width: 1.6; }
+.itabs button span { font-size: 10.5px; font-weight: 500; letter-spacing: .01em; line-height: 1.1; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.itabs button:hover { background: var(--bg-2); color: var(--text); }
+.itabs button.active { background: linear-gradient(180deg, transparent, var(--accent-2)); color: var(--text); box-shadow: none; }
+.itabs button.active .ico { color: var(--accent); stroke: var(--accent); }
+.itabs button.active::after { content: ''; position: absolute; left: 18%; right: 18%; bottom: -1px; height: 2px; border-radius: 2px; background: var(--accent); }
+.tabs.itabs { padding: var(--s1) var(--s1) 0; }
+.obj-seg.itabs { margin: var(--s2) calc(-1 * var(--s4)) var(--s3); padding: 0 var(--s3); }
+.obj-seg.itabs button { height: 46px; }
+.settings-tabs.itabs { margin: 0 0 var(--s3); padding: 0 var(--s5); }
+
+/* compact property rows: name | value | unit | padlock on one line, the value slider underneath */
+.field.prop { display: grid; grid-template-columns: 84px minmax(0, 1fr) 72px var(--h-md); column-gap: 6px; row-gap: 4px; align-items: center; margin: 10px 0; }
+.field.prop > label { margin: 0; font-size: var(--fs-sm); color: var(--text); line-height: 1.2; }
+.field.prop > label .dim { display: block; font-size: 10px; margin-top: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.field.prop .row { display: contents; }
+.field.prop .row input { height: var(--h-sm); }
+.field.prop .row .unit-sel, .field.prop .row .unit-box { width: 100%; height: var(--h-sm); }
+.field.prop .row .lock-btn { width: var(--h-sm); height: var(--h-sm); justify-self: end; }
+.field.prop .live, .field.prop .chips { grid-column: 1 / -1; margin-top: 0; }
+.field.prop .row > :nth-child(2):last-child { grid-column: 3 / 5; } /* unit without a padlock takes both cells */
+
+/* the side panel slides out to the right and back */
+#right { transition: translate .28s cubic-bezier(.3, .7, .2, 1), opacity .2s; }
+#right.hid { opacity: 0; pointer-events: none; }
+#rightToggle { position: fixed; z-index: 15; width: 18px; height: 56px; padding: 0; min-height: 0; border-radius: var(--r-sm) 0 0 var(--r-sm); border-right: 0;
+  background: var(--bg); color: var(--dim); backdrop-filter: blur(var(--panel-blur)); transition: left .28s cubic-bezier(.3, .7, .2, 1), color .15s, background-color .15s; }
+#rightToggle:hover { color: var(--text); background: var(--bg-3); }
+#rightToggle .ico { width: 14px; height: 14px; }
+body.hide-ui #rightToggle { display: none; }
+.tabs.itabs button { flex: 1 1 auto; padding-left: 4px; padding-right: 4px; }
+[data-pane=obj] .sub > h4:first-child, [data-pane=obj] .sub > .hint:first-child + h4 { border-top: 0; padding-top: 0; margin-top: var(--s1); }
+#rightToggle { width: 22px; height: 64px; color: var(--text); border-color: var(--line-2); }

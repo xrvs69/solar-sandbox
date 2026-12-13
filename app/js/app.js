@@ -153,7 +153,16 @@ const TIME_LIMIT = 8.6e15;
 const SET_DEFAULT = { trailLen: 600, orbitOpacity: 0.45, labelSize: 12, lineMode: 'body', lineColor: '#6cc7ff', fov: 50, accent: '#6cc7ff', mouseSens: 1, zoomSens: 1, invertZoom: false, uiScale: 1,
   // the speed buttons under the time slider (seconds of simulation per second), editable in Settings
   warpPresets: [1, 60, 3600, 86400, 604800, 2629800, 31557600, 315576000, 3155760000, 31557600000] };
+// colours of every window (Settings > Kolory okien); applied as the CSS design tokens in :root
+const THEME_DEFAULT = { bg: '#0b0f18', bgA: 0.8, blur: 16, line: '#a0b4dc', lineA: 0.13, rad: 12, text: '#e6ebf3', dim: '#8e99ad', btn: '#ffffff', btnA: 0.045, field: '#000000', fieldA: 0.35 };
+const THEMES = [
+  ['Domyślny', { ...THEME_DEFAULT, accent: '#6cc7ff' }],
+  ['Grafit', { bg: '#16181c', bgA: 0.92, blur: 10, line: '#ffffff', lineA: 0.1, rad: 8, text: '#ececec', dim: '#9a9a9a', btn: '#ffffff', btnA: 0.06, field: '#000000', fieldA: 0.4, accent: '#f0a03c' }],
+  ['Głęboki kosmos', { bg: '#050814', bgA: 0.7, blur: 22, line: '#7c8cff', lineA: 0.22, rad: 14, text: '#e2e6ff', dim: '#8a90c0', btn: '#8c96ff', btnA: 0.08, field: '#000010', fieldA: 0.45, accent: '#9d8cff' }],
+  ['Wysoki kontrast', { bg: '#000000', bgA: 1, blur: 0, line: '#ffffff', lineA: 0.45, rad: 6, text: '#ffffff', dim: '#c8c8c8', btn: '#ffffff', btnA: 0.1, field: '#000000', fieldA: 1, accent: '#ffd400' }],
+];
 const SET = Object.assign({}, SET_DEFAULT, loadPref('solar.settings', {}) || {});
+SET.theme = Object.assign({}, THEME_DEFAULT, SET.theme || {});
 function saveSettings() { savePref('solar.settings', SET); }
 const styleOf = (b) => b.style || (b.style = {});
 const orbitColorOf = (b) => SET.lineMode === 'single' ? SET.lineColor : (styleOf(b).orbitColor || b.color || '#888');
@@ -1447,7 +1456,7 @@ function fillEditor() {
   if (document.activeElement !== $('massInput')) $('massInput').value = (sim.gm[i] / G).toExponential(4);
   if (document.activeElement !== $('radiusInput')) $('radiusInput').value = +sim.rad[i].toPrecision(6);
   const p = focus.primary && sim.bodies.includes(focus.primary) ? focus.primary : null;
-  $('velRef').textContent = p ? `względem: ${p.name}` : '(barycentrum)';
+  $('velRef').textContent = p ? `wzgl. ${p.name}` : 'wzgl. środka masy';
   const v = p ? len(sub(sim.vel(i), sim.vel(p.index))) : len(sim.vel(i));
   if (document.activeElement !== $('velInput')) $('velInput').value = +v.toPrecision(6);
   $('toStarBtn').disabled = focus.star; $('toBHBtn').disabled = focus.blackHole;
@@ -1542,7 +1551,9 @@ function relVelEdit(fn) {
 }
 $('velInput').onchange = (e) => { const s = num(e.target.value); if (s >= 0) relVelEdit((rv) => scale(len(rv) ? norm(rv) : [1, 0, 0], s)); };
 // live sliders: drag to scale mass / radius / speed in real time (one undo step per drag)
-function liveSlider(id, label, apply, targets = () => (focus ? [focus] : [])) {
+// The slider shows the value itself on a log scale (absOf gives that value of a body); dragging it rescales the
+// selected bodies by (new value / value at the start of the drag).
+function liveSlider(id, label, apply, targets = () => (focus ? [focus] : []), absOf = null) {
   const el = typeof id === 'string' ? $(id) : id, out = typeof id === 'string' ? $(id + 'Val') : el.parentElement.querySelector('b');
   let base = null;
   const fmtX = (f) => (f >= 1 ? '×' + (f < 10 ? f.toFixed(2) : f.toFixed(1)) : '÷' + (1 / f < 10 ? (1 / f).toFixed(2) : (1 / f).toFixed(1))).replace('.', ',');
@@ -1562,14 +1573,15 @@ function liveSlider(id, label, apply, targets = () => (focus ? [focus] : [])) {
   el.addEventListener('input', () => {
     begin();
     if (!base) return;
-    const f = Math.pow(10, +el.value);
+    const v0 = absOf ? absOf(base[0]) : 1;
+    const f = absOf ? (v0 > 0 ? Math.pow(10, +el.value) / v0 : 1) : Math.pow(10, +el.value);
     for (const B of base) if (sim.bodies.includes(B.b)) { B.p = B.pb && sim.bodies.includes(B.pb) ? B.pb.index : -1; apply(B.b.index, f, B); }
-    out.textContent = fmtX(f);
+    if (out) out.textContent = absOf ? '' : fmtX(f);
     fillEditor(); refreshInspector(true);
   });
   el.addEventListener('change', () => {
     if (!base) return;
-    base = null; el.value = 0; out.textContent = '';
+    base = null; if (!absOf) el.value = 0; if (out) out.textContent = '';
     sim.snapshot(); afterStructureChange(); refreshInspector(true);
   });
 }
@@ -1581,13 +1593,15 @@ const LIVE_MRD = (what) => (i, f, B) => {
 const LIVE_MASS = LIVE_MRD('mass'), LIVE_RAD = LIVE_MRD('rad'), LIVE_RHO = LIVE_MRD('rho');
 const LIVE_VEL = (i, f, B) => {
   const pv = B.p >= 0 ? sim.vel(B.p) : [0, 0, 0];
-  const v = add(pv, scale(B.rv, f));
+  const rv = len(B.rv) > 0.01 ? B.rv : scale(len(B.rv) > 0 ? norm(B.rv) : [1, 0, 0], 0.01); // from rest: start along x
+  const v = add(pv, scale(rv, f));
   sim.vx[i] = v[0]; sim.vy[i] = v[1]; sim.vz[i] = v[2];
 };
-liveSlider('massLive', 'zmiana masy', LIVE_MASS);
-liveSlider('radiusLive', 'zmiana promienia', LIVE_RAD);
-liveSlider('rhoLive', 'zmiana gęstości', LIVE_RHO);
-liveSlider('velLive', 'zmiana prędkości', LIVE_VEL);
+const ABS_MASS = (B) => B.gm / G, ABS_RAD = (B) => B.rad, ABS_RHO = (B) => rhoOf(B.gm, B.rad), ABS_VEL = (B) => Math.max(len(B.rv), 0.01);
+liveSlider('massLive', 'zmiana masy', LIVE_MASS, undefined, ABS_MASS);
+liveSlider('radiusLive', 'zmiana promienia', LIVE_RAD, undefined, ABS_RAD);
+liveSlider('rhoLive', 'zmiana gęstości', LIVE_RHO, undefined, ABS_RHO);
+liveSlider('velLive', 'zmiana prędkości', LIVE_VEL, undefined, ABS_VEL);
 document.querySelectorAll('[data-vel]').forEach((btn) => { btn.onclick = () => {
   const a = btn.dataset.vel;
   relVelEdit((rv, p, b) => {
@@ -1787,18 +1801,15 @@ document.querySelectorAll('#orbEls .el-row').forEach((row) => {
     sl.addEventListener('change', endElDrag);
   }
   if (live) { // semi-major axis: ×/÷10 around the value at the start of the drag
-    const out = row.querySelector('.live b');
     live.addEventListener('pointerdown', beginElDrag);
     live.addEventListener('input', () => {
       const d = elDrag || beginElDrag(); if (!d || !aliveB(d.b) || !aliveB(d.base.p)) return;
-      const f = Math.pow(10, +live.value);
-      const el = withElement(d.base, 'a', Math.abs(d.base.el.a) * f, (simTime - d.t0) / 1000);
+      const el = withElement(d.base, 'a', Math.pow(10, +live.value), (simTime - d.t0) / 1000);
       putOnOrbit(d.b, d.base.p, el, d.base.mu, d.base.F.f);
-      out.textContent = (f >= 1 ? '×' + f.toFixed(2) : '÷' + (1 / f).toFixed(2)).replace('.', ',');
       inp.value = fmtIn(Math.abs(el.a) / aScale(unit.value, d.base.p), 5);
       predVersion++;
     });
-    live.addEventListener('change', () => { live.value = 0; out.textContent = ''; endElDrag(); });
+    live.addEventListener('change', endElDrag);
   }
 });
 function buildParentSelect() {
@@ -1894,16 +1905,15 @@ document.querySelectorAll('[data-day]').forEach((btn) => { btn.onclick = () => {
   if (a === 'stop') setDay(Infinity); else setDay(Math.abs(isFinite(s.per) ? s.per : 86400) * +a);
 }; });
 { // day length slider: ×/÷10 around the value at the start of the drag
-  const sl = $('dayLive'), out = sl.parentElement.querySelector('b'); let base = null;
+  const sl = $('dayLive'); let base = null;
   sl.addEventListener('pointerdown', () => { if (!focus || base) return; pushUndo('zmiana długości doby'); const s = ensureSpin(focus); base = { b: focus, per: s.per || 86400, PM: focus._PM }; });
   sl.addEventListener('input', () => {
     if (!base || !aliveB(base.b)) return;
-    const f = Math.pow(10, +sl.value), s = base.b.spin, PM = base.b._PM || spinBasis(s.P).Q, B = spinBasis(s.P);
-    s.per = base.per * f; s.ph0 = Math.atan2(dot(PM, B.R), dot(PM, B.Q)); s.t0 = simTime;
-    out.textContent = (f >= 1 ? '×' + f.toFixed(2) : '÷' + (1 / f).toFixed(2)).replace('.', ',');
+    const s = base.b.spin, PM = base.b._PM || spinBasis(s.P).Q, B = spinBasis(s.P);
+    s.per = (base.per < 0 ? -1 : 1) * Math.pow(10, +sl.value); s.ph0 = Math.atan2(dot(PM, B.R), dot(PM, B.Q)); s.t0 = simTime;
     refreshEditor(true);
   });
-  sl.addEventListener('change', () => { base = null; sl.value = 0; out.textContent = ''; refreshEditor(true); });
+  sl.addEventListener('change', () => { base = null; refreshEditor(true); });
 }
 function setTilt(deg) {
   setSpin('zmiana nachylenia osi', (s, b) => {
@@ -2053,7 +2063,7 @@ function refreshEditor(force) {
     document.querySelector('[data-q=rad]').style.display = bh ? 'none' : '';
     document.querySelector('[data-q=rho]').style.display = bh || probe ? 'none' : '';
     document.querySelectorAll('[data-lock]').forEach((x) => { x.style.display = bh || probe ? 'none' : ''; });
-    $('diamNote').textContent = bh ? '' : `· średnica ${fmtDist(sim.rad[i] * 2)}`;
+    $('diamNote').textContent = bh ? '' : `śr. ${fmtDist(sim.rad[i] * 2)}`;
     setVal($('rhoInput'), fmtIn(rhoOf(sim.gm[i], sim.rad[i]), 4));
     $('burstBtn').disabled = b.star || bh || probe;
     $('moonsBtn').disabled = b.star || bh || probe || sim.rad[i] < 50;
@@ -2084,6 +2094,7 @@ function refreshEditor(force) {
       row.classList.toggle('off', hyper && (key === 'P' || key === 'M'));
       if (!held) setVal(inp, hyper && key === 'P' ? '∞' : fmtIn(d.v, 6));
       if (sl && !held) sl.value = d.v;
+      const lv = row.querySelector('.el-live'); if (lv && document.activeElement !== lv) lv.value = Math.log10(Math.abs(c.el.a));
     }
     if (c) {
       const el = c.el, { r, v } = relState(b, p);
@@ -2098,6 +2109,7 @@ function refreshEditor(force) {
     const S = scale(s.P, Math.sign(s.per || 1)), tilt = angleDeg(S, N);
     const per = Math.abs(s.per), u = $('dayUnit').value;
     setVal($('dayInput'), isFinite(per) ? fmtIn(per / { h: 3600, d: 86400, m: 60 }[u], 6) : '∞');
+    if (isFinite(per) && per > 0) setVal($('dayLive'), Math.log10(per));
     setVal($('tiltInput'), fmtIn(tilt, 4)); if (document.activeElement !== $('tiltSl')) $('tiltSl').value = tilt;
     $('tiltRef').textContent = what;
     $('rotLock').checked = !!s.locked;
@@ -2144,7 +2156,10 @@ function refreshEditor(force) {
   setVal($('massInput'), fmtIn(sim.gm[i] / G / M_UNIT[ED.mU], 6));
   setVal($('radiusInput'), fmtIn(sim.rad[i] / R_UNIT[ED.rU], 6));
   const p = aliveB(focus.primary) ? focus.primary : null;
-  setVal($('velInput'), fmtIn(p ? len(sub(sim.vel(i), sim.vel(p.index))) : len(sim.vel(i)), 6));
+  const vv = p ? len(sub(sim.vel(i), sim.vel(p.index))) : len(sim.vel(i));
+  setVal($('velInput'), fmtIn(vv, 6));
+  setVal($('massLive'), Math.log10(sim.gm[i] / G)); setVal($('radiusLive'), Math.log10(sim.rad[i]));
+  setVal($('rhoLive'), Math.log10(rhoOf(sim.gm[i], sim.rad[i]))); setVal($('velLive'), Math.log10(Math.max(vv, 0.01)));
 }; }
 { const orig = buildInfo; buildInfo = function () { orig(); syncLocks(); refreshEditor(true); }; }
 { const orig = updateInfo; updateInfo = function () { orig(); if (!elDrag) refreshEditor(false); }; }
@@ -2281,6 +2296,34 @@ $('ringsBtn').onclick = () => { $('ringOn').checked = !focus.def.rings; $('ringO
 $('pulseBtn').onclick = () => lightPulse(focus);
 $('moonsBtn').onclick = () => addMoons(focus);
 $('planetsBtn').onclick = () => addPlanets(focus);
+
+// ---- the side panel slides out to the right edge and back (button on its left edge, remembered between runs)
+const rightToggle = document.createElement('button');
+rightToggle.id = 'rightToggle'; document.body.appendChild(rightToggle);
+let rightHidden = !!loadPref('solar.rightHidden', false);
+function placeRightToggle() {
+  const el = $('right'), z = parseFloat(document.body.style.zoom) || 1;
+  el.style.translate = ''; // measure where the panel stands when shown
+  const r = el.getBoundingClientRect(), W = window.innerWidth / z;
+  const top = (r.top + r.height / 2) / z - 28;
+  if (rightHidden) {
+    const shift = W - r.left / z + 12;
+    el.style.translate = `${Math.max(0, shift).toFixed(0)}px 0`;
+    rightToggle.style.left = (W - 18) + 'px';
+  } else { el.style.translate = ''; rightToggle.style.left = (r.left / z - 18) + 'px'; }
+  rightToggle.style.top = Math.max(50, top).toFixed(0) + 'px';
+}
+function setRightHidden(h) {
+  rightHidden = h; savePref('solar.rightHidden', h);
+  $('right').classList.toggle('hid', h);
+  rightToggle.innerHTML = icon(h ? 'left' : 'right');
+  rightToggle.title = h ? 'Pokaż panel' : 'Schowaj panel';
+  placeRightToggle();
+}
+rightToggle.onclick = () => setRightHidden(!rightHidden);
+window.addEventListener('resize', placeRightToggle);
+setInterval(() => { if (!rightHidden) placeRightToggle(); }, 500); // follows the panel when it is moved or resized
+setRightHidden(rightHidden);
 
 // scenarios
 const api = {
@@ -2424,9 +2467,6 @@ function warpPresets() { const a = Array.isArray(SET.warpPresets) ? SET.warpPres
 function buildWarpChips() {
   const box = $('warpChips'); box.innerHTML = '';
   for (const w of warpPresets()) { const b = document.createElement('button'); b.textContent = fmtPreset(w); b.dataset.w = w; b.title = fmtRate(w); b.onclick = () => setWarp(w); box.appendChild(b); }
-  const ed = document.createElement('button'); ed.className = 'chip-edit'; ed.title = 'Własne przyciski prędkości (Ustawienia)'; ed.innerHTML = icon('edit');
-  ed.onclick = () => { openSettings(); $('setWarpSection').scrollIntoView({ block: 'start' }); $('setWarpNum').focus(); };
-  box.appendChild(ed);
   setWarp(warp);
 }
 buildWarpChips();
@@ -3623,6 +3663,7 @@ function applySettings() {
   document.documentElement.style.setProperty('--accent-2', `rgba(${r},${g},${b},0.16)`);
   document.documentElement.style.setProperty('--accent-rgb', `${r},${g},${b}`);
   document.documentElement.style.setProperty('--label-size', SET.labelSize + 'px');
+  applyTheme();
   document.body.style.zoom = SET.uiScale;
   const t = (id, v) => { $(id).textContent = v; };
   t('setTrailVal', SET.trailLen); t('setOrbitVal', Math.round(SET.orbitOpacity * 100) + '%'); t('setLabelVal', SET.labelSize + ' px');
@@ -3631,13 +3672,45 @@ function applySettings() {
   if (!document.querySelector('#settingsOverlay .color-btn.open')) {
     colorButton($('setLineColor'), SET.lineColor, (c) => { SET.lineColor = c; SET.lineMode = 'single'; commit(); });
     colorButton($('setAccent'), SET.accent, (c) => { SET.accent = c; commit(); });
+    for (const [id, k] of [['thBg', 'bg'], ['thLine', 'line'], ['thText', 'text'], ['thDim', 'dim'], ['thBtn', 'btn'], ['thField', 'field']])
+      colorButton($(id), SET.theme[k], (c) => { SET.theme[k] = c || THEME_DEFAULT[k]; commit(); });
   }
+  const T = SET.theme, pc = (x) => Math.round(x * 100) + '%';
+  t('thBgAVal', pc(T.bgA)); t('thBlurVal', T.blur + ' px'); t('thLineAVal', pc(T.lineA)); t('thRadVal', T.rad + ' px'); t('thBtnAVal', pc(T.btnA)); t('thFieldAVal', pc(T.fieldA));
 }
 function commit() { saveSettings(); applySettings(); }
+const rgba = (hex, a) => { const h = (hex || '#000000').replace('#', ''); const n = parseInt(h.length === 3 ? h.replace(/./g, '$&$&') : h.slice(0, 6), 16); return `rgba(${n >> 16 & 255}, ${n >> 8 & 255}, ${n & 255}, ${+a.toFixed(3)})`; };
+function applyTheme() {
+  const T = SET.theme, st = document.documentElement.style, set = (k, v) => st.setProperty(k, v);
+  set('--bg', rgba(T.bg, T.bgA)); set('--bg-solid', T.bg); set('--panel-blur', T.blur + 'px');
+  set('--line', rgba(T.line, T.lineA)); set('--line-2', rgba(T.line, Math.min(1, T.lineA * 1.85)));
+  set('--text', T.text); set('--dim', T.dim);
+  set('--bg-2', rgba(T.btn, T.btnA)); set('--bg-3', rgba(T.btn, Math.min(1, T.btnA * 1.9)));
+  set('--field', rgba(T.field, T.fieldA));
+  set('--radius', T.rad + 'px'); set('--r-md', Math.round(T.rad * 0.67) + 'px'); set('--r-sm', Math.round(T.rad * 0.5) + 'px');
+}
+// settings tabs
+function setTab(name) {
+  document.querySelectorAll('#setTabs button').forEach((b) => b.classList.toggle('active', b.dataset.st === name));
+  document.querySelectorAll('.settings-body section[data-st]').forEach((x) => { x.style.display = x.dataset.st === name ? '' : 'none'; });
+  $('setReset').textContent = 'Przywróć domyślne: ' + document.querySelector(`#setTabs [data-st=${name}]`).textContent.toLowerCase();
+  $('setReset').dataset.st = name;
+}
+document.querySelectorAll('#setTabs button').forEach((b) => { b.onclick = () => setTab(b.dataset.st); });
+setTab('view');
+for (const [k, id] of [['bgA', 'thBgA'], ['blur', 'thBlur'], ['lineA', 'thLineA'], ['rad', 'thRad'], ['btnA', 'thBtnA'], ['fieldA', 'thFieldA']])
+  $(id).oninput = (e) => { SET.theme[k] = +e.target.value; commit(); };
+function syncThemeSliders() { const T = SET.theme; $('thBgA').value = T.bgA; $('thBlur').value = T.blur; $('thLineA').value = T.lineA; $('thRad').value = T.rad; $('thBtnA').value = T.btnA; $('thFieldA').value = T.fieldA; }
+for (const [name, th] of THEMES) {
+  const b = document.createElement('button'); b.textContent = name;
+  b.onclick = () => { const { accent, ...rest } = th; SET.theme = { ...THEME_DEFAULT, ...rest }; SET.accent = accent; syncThemeSliders(); commit(); };
+  $('setThemePresets').appendChild(b);
+}
+$('thReset').onclick = () => { SET.theme = { ...THEME_DEFAULT }; SET.accent = SET_DEFAULT.accent; syncThemeSliders(); commit(); };
 function openSettings() {
   $('setTrail').value = SET.trailLen; $('setOrbit').value = SET.orbitOpacity; $('setLabel').value = SET.labelSize;
   $('setUi').value = SET.uiScale; $('setFov').value = SET.fov; $('setSens').value = SET.mouseSens; $('setZoom').value = SET.zoomSens ?? 1; $('setInvert').checked = SET.invertZoom;
-  applySettings(); buildWarpPresetEditor(); $('settingsOverlay').classList.add('show');
+  syncThemeSliders(); applySettings(); buildWarpPresetEditor(); $('settingsOverlay').classList.add('show');
 }
 // Settings > time speed buttons: remove with the cross, add a value with its unit, or go back to the default list
 function buildWarpPresetEditor() {
@@ -3675,7 +3748,14 @@ $('setUi').onchange = (e) => { SET.uiScale = +e.target.value; commit(); };
 $('setUi').oninput = (e) => { $('setUiVal').textContent = Math.round(+e.target.value * 100) + '%'; };
 $('setInvert').onchange = (e) => { SET.invertZoom = e.target.checked; commit(); };
 document.querySelectorAll('#setLineMode button').forEach((b) => { b.onclick = () => { SET.lineMode = b.dataset.v; commit(); }; });
-$('setReset').onclick = () => { Object.assign(SET, SET_DEFAULT, { warpPresets: [...SET_DEFAULT.warpPresets] }); openSettings(); saveSettings(); syncViewZoom(); buildWarpChips(); };
+// resets only the open tab
+const RESET_KEYS = { view: ['trailLen', 'orbitOpacity', 'lineMode', 'lineColor'], ui: ['labelSize', 'uiScale'], theme: ['accent'], time: ['warpPresets'], cam: ['fov', 'mouseSens', 'zoomSens', 'invertZoom'] };
+$('setReset').onclick = () => {
+  const tab = $('setReset').dataset.st || 'view';
+  for (const k of RESET_KEYS[tab]) SET[k] = Array.isArray(SET_DEFAULT[k]) ? [...SET_DEFAULT[k]] : SET_DEFAULT[k];
+  if (tab === 'theme') SET.theme = { ...THEME_DEFAULT };
+  openSettings(); saveSettings(); syncViewZoom(); buildWarpChips();
+};
 $('settingsClose').onclick = $('settingsDone').onclick = () => $('settingsOverlay').classList.remove('show');
 $('settingsOverlay').onclick = (e) => { if (e.target.id === 'settingsOverlay') e.currentTarget.classList.remove('show'); };
 hydrateIcons();
@@ -5022,9 +5102,9 @@ function openInspector() {
 }
 function closeInspector() { inspOpen = false; inspTarget = null; insp.classList.remove('show'); document.querySelector('#colorPop.show') && document.querySelector('#colorPop .cp-ok')?.click(); }
 
-function sliderRow(label, key, lo, hi, loTxt, hiTxt) {
+function sliderRow(label, key, lo, hi) {
   return `<div class="ins-f"><div class="ins-l"><span>${label}</span><em data-v="${key}"></em></div>
-    <div class="live"><span>${loTxt}</span><input type="range" data-live="${key}" min="${lo}" max="${hi}" step="0.002" value="0"><span>${hiTxt}</span><b></b></div></div>`;
+    <div class="live abs"><input type="range" data-live="${key}" min="${lo}" max="${hi}" step="0.001" value="${(lo + hi) / 2}"><b></b></div></div>`;
 }
 function buildInspector(list) {
   const one = list.length === 1 ? list[0] : null;
@@ -5036,9 +5116,9 @@ function buildInspector(list) {
       ${one ? `<button class="icon-btn" data-a="focus" title="Skup kamerę (dwuklik)">${icon('target')}</button>` : ''}
       <button class="icon-btn" data-a="close" title="Zamknij (Esc)">${icon('close')}</button></div>
     ${one ? '<div class="ins-stats"></div>' : ''}
-    ${sliderRow('Masa', 'mass', -2, 2, '÷100', '×100')}
-    ${one && !one.blackHole ? sliderRow('Promień', 'rad', -1, 1, '÷10', '×10') : ''}
-    ${sliderRow('Prędkość', 'vel', -0.602, 0.602, '÷4', '×4')}
+    ${sliderRow('Masa', 'mass', 10, 33)}
+    ${one && !one.blackHole ? sliderRow('Promień', 'rad', -2, 7) : ''}
+    ${sliderRow('Prędkość', 'vel', -2, 3.5)}
     <div class="chips"><button data-a="stop">Zatrzymaj</button><button data-a="rev">Odwróć</button><button data-a="circ">Orbita kołowa</button></div>
     ${one ? '<div class="ins-f"><div class="ins-l"><span>Kolor linii</span></div><div class="ins-color"></div></div>' : ''}
     <div class="ins-acts">
@@ -5050,9 +5130,9 @@ function buildInspector(list) {
       <button class="icon-btn danger" data-a="del" title="Usuń (Del)">${icon('trash')}</button>
     </div>`;
   const targets = () => selList();
-  liveSlider(insp.querySelector('[data-live=mass]'), list.length > 1 ? 'zmiana masy obiektów' : 'zmiana masy', LIVE_MASS, targets);
-  if (insp.querySelector('[data-live=rad]')) liveSlider(insp.querySelector('[data-live=rad]'), 'zmiana promienia', LIVE_RAD, targets);
-  liveSlider(insp.querySelector('[data-live=vel]'), 'zmiana prędkości', LIVE_VEL, targets);
+  liveSlider(insp.querySelector('[data-live=mass]'), list.length > 1 ? 'zmiana masy obiektów' : 'zmiana masy', LIVE_MASS, targets, ABS_MASS);
+  if (insp.querySelector('[data-live=rad]')) liveSlider(insp.querySelector('[data-live=rad]'), 'zmiana promienia', LIVE_RAD, targets, ABS_RAD);
+  liveSlider(insp.querySelector('[data-live=vel]'), 'zmiana prędkości', LIVE_VEL, targets, ABS_VEL);
   if (one) {
     const nm = insp.querySelector('.ins-name'); nm.value = one.name;
     nm.onchange = () => { const v = nm.value.trim(); if (v) { pushUndo('zmiana nazwy'); one.name = v; one.label.querySelector('span').textContent = v; buildList(); buildInfo(); } };
@@ -5090,6 +5170,12 @@ function refreshInspector(force) {
   const set = (k, v) => { const el = insp.querySelector(`[data-v=${k}]`); if (el) el.textContent = v; };
   const tot = list.reduce((s, b) => s + sim.gm[b.index], 0);
   set('mass', fmtNum(tot / G) + ' kg' + (list.length > 1 ? ' łącznie' : ''));
+  { // slider positions follow the value (first selected body)
+    const b0 = one || list[0], i0 = b0.index, p0 = alive(b0.primary) ? b0.primary : null, act = document.activeElement;
+    const pos = (k, v) => { const e = insp.querySelector(`[data-live=${k}]`); if (e && e !== act && isFinite(v)) e.value = v; };
+    pos('mass', Math.log10(sim.gm[i0] / G)); pos('rad', Math.log10(sim.rad[i0]));
+    pos('vel', Math.log10(Math.max(len(p0 ? sub(sim.vel(i0), sim.vel(p0.index)) : sim.vel(i0)), 0.01)));
+  }
   if (one) {
     const i = one.index, p = alive(one.primary) ? one.primary : null;
     set('rad', fmtDist(sim.rad[i]));
