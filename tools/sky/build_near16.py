@@ -44,7 +44,18 @@ EXTRA = [
     ['WISE 0410+1502', 4.1779, 15.0480, 6.60, 'Y0', ''],
     ['Gwiazda Scholza A', 7.3342, -8.7806, 6.80, 'M9.5', ''],
     ['Gwiazda Scholza B', 7.3342, -8.7806, 6.80, 'T5', ''],
+    # planet hosts found by transit and radial-velocity surveys, too faint for HYG
+    ['LTT 1445 A', 3.0308, -16.5930, 6.87, 'M3', ''],
+    ['Wolf 1069', 20.4348, 58.5730, 9.60, 'M5', ''],
+    ['L 98-59', 8.3021, -68.3130, 10.62, 'M3', ''],
+    ['Ross 508', 15.3975, 17.4660, 11.22, 'M4.5', ''],
+    ['Gliese 12', 0.2637, 13.5550, 12.17, 'M4', ''],
+    ['GJ 1132', 10.2477, -47.1567, 12.61, 'M4', ''],
+    ['HD 40307', 5.9012, -60.0230, 12.94, 'K2.5V', ''],
+    ['LHS 3844', 22.6997, -69.1720, 14.89, 'M5', ''],
 ]
+# absolute V magnitudes for the hand-added hosts (main-sequence relation in ms())
+MV_EXTRA = {'M3': 11.0, 'M4': 12.6, 'M4.5': 13.3, 'M5': 14.0, 'K2.5V': 6.6}
 
 def num(x, d=0.0):
     try: return float(x)
@@ -76,7 +87,7 @@ BD = {'L': (2000, 1300), 'T': (1300, 500), 'Y': (450, 250)}  # Teff range across
 def physics(spect, mv, ci):
     s = spect.strip()
     S = s.upper()
-    if S.startswith('D') or S.startswith('WD'):  # white dwarf: DA4 -> Teff = 50400 / 4
+    if (s[:1] == 'D' and s[1:2] in 'ABCOQZXGP') or S.startswith('WD'):  # white dwarf: DA4 -> Teff = 50400 / 4 ('dM3' is an M dwarf)
         digits = num(''.join(ch for ch in s[2:5] if ch.isdigit() or ch == '.'), 0)
         t = 50400 / digits if digits > 0 else (bv_teff(ci) if ci is not None else 7000)
         return 'biały karzeł', round(min(t, 40000)), 0.0125, 0.6
@@ -122,13 +133,21 @@ def eqxyz(ra, dec, pc):
     return pc * math.cos(d) * math.cos(a), pc * math.cos(d) * math.sin(a), pc * math.sin(d)
 
 added = 0
+EXTRA_ALIAS = {}
 for i, (name, ra, dec, pc, sp, comp) in enumerate(EXTRA):
     x, y, z = eqxyz(ra, dec, pc)
     host = next((s for s in stars if comp and s['gl'] == comp), None)
-    dup = next((s for s in stars if math.dist((s['x'], s['y'], s['z']), (x, y, z)) < 0.02 and not s['extra'] and s['sp'][:1] in ('L', 'T', 'Y', 'M') and abs(s['mag']) > 13 and not comp), None)
+    def ang(s):  # degrees between the catalogue star and the hand-added object, both seen from the Sun
+        a, b = (s['x'], s['y'], s['z']), (x, y, z)
+        c = sum(i * j for i, j in zip(a, b)) / (math.hypot(*a) * math.hypot(*b))
+        return math.degrees(math.acos(max(-1, min(1, c))))
+    dup = next((s for s in stars if not s['extra'] and not comp and (
+        sp in MV_EXTRA and ang(s) < 0.1 or math.dist((s['x'], s['y'], s['z']), (x, y, z)) < 0.05 and s['sp'][:1] in ('L', 'T', 'Y', 'M') and abs(s['mag']) > 13)), None)
+    if dup and sp in MV_EXTRA and dup['name'] != name:  # the same star under its catalogue name: use the name planets are known by
+        dup['ids'] = ' · '.join(dict.fromkeys(x for x in [dup['name'], *dup['ids'].split(' · ')] if x)); dup['name'] = name
     if dup: continue
-    kind, t, rad, m = physics(sp, 18, None)
-    if sp.startswith('M'): kind, t, rad, m = 'karzeł M (ultrachłodny)', 2500 if sp < 'M9' else 2350, 0.11, 0.085
+    kind, t, rad, m = physics(sp, MV_EXTRA.get(sp, 18), None)
+    if sp.startswith('M') and sp not in MV_EXTRA: kind, t, rad, m = 'karzeł M (ultrachłodny)', 2500 if sp < 'M9' else 2350, 0.11, 0.085
     base = name[:-2] if name.endswith((' A', ' B')) else name[:-1] if name.endswith((' Ba', ' Bb')) else name
     g = host['g'] if host else 'e' + ''.join(ch for ch in base if ch.isalnum())
     if name.startswith('ε Indi B'): g = next((s['g'] for s in stars if s['name'] == 'ε Indi'), 'eEpsInd')

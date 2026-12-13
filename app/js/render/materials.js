@@ -352,6 +352,45 @@ export function sunMaterial(map, tint = new THREE.Color(1, 1, 1), boost = 4.0, t
   });
 }
 
+// Brown dwarf: a failed star, a banded gas ball glowing by its own heat. Cloud bands (map) seen in thermal light:
+// L dwarfs a dull red-orange, T dwarfs dim magenta-red (methane eats the near-infrared), Y dwarfs barely glow.
+export function brownDwarfMaterial(map, teff) {
+  if (map) map.wrapS = THREE.RepeatWrapping;
+  const glow = THREE.MathUtils.clamp((teff - 250) / 1700, 0.06, 1); // 2000 K L dwarf -> 1, 400 K Y dwarf -> ~0.1
+  const col = teff > 1300 ? new THREE.Color(1.0, 0.36, 0.14) : teff > 550 ? new THREE.Color(0.8, 0.16, 0.3) : new THREE.Color(0.5, 0.12, 0.2);
+  const m = new THREE.ShaderMaterial({
+    uniforms: { uMap: { value: map }, uCol: { value: col }, uGlow: { value: 0.22 + 1.25 * glow }, uTime: { value: 0 } },
+    vertexShader: /* glsl */`
+      #include <common>
+      #include <logdepthbuf_pars_vertex>
+      varying vec2 vUv; varying vec3 vN; varying vec3 vV;
+      void main() {
+        vUv = uv;
+        vec4 mv = modelViewMatrix * vec4(position, 1.0);
+        vN = normalize(normalMatrix * normal); vV = normalize(-mv.xyz);
+        gl_Position = projectionMatrix * mv;
+        #include <logdepthbuf_vertex>
+      }`,
+    fragmentShader: /* glsl */`
+      #include <common>
+      #include <logdepthbuf_pars_fragment>
+      uniform sampler2D uMap; uniform vec3 uCol; uniform float uGlow, uTime;
+      varying vec2 vUv; varying vec3 vN; varying vec3 vV;
+      void main() {
+        #include <logdepthbuf_fragment>
+        vec3 c = texture2D(uMap, vUv + vec2(uTime * 0.0009, 0.0)).rgb;
+        float l = dot(c, vec3(0.299, 0.587, 0.114));
+        float mu = clamp(dot(vN, vV), 0.0, 1.0);
+        float limb = 0.35 + 0.65 * pow(mu, 0.6);                 // deeper, cooler layers at the limb
+        // thin clouds let heat out (bright), thick bands hold it in (dark)
+        vec3 col = uCol * mix(0.45, 1.25, smoothstep(0.15, 0.8, l)) * mix(vec3(1.0), c / max(l, 0.05), 0.35);
+        gl_FragColor = vec4(col * limb * uGlow, 1.0);
+      }`,
+  });
+  m.map = map; // for disposal (visuals.js releases procedural maps by material.map)
+  return m;
+}
+
 // ---------------------------------------------------------------- black hole accretion disk
 export function diskMaterial() {
   return new THREE.ShaderMaterial({
