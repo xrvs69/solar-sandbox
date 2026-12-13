@@ -263,9 +263,10 @@ function attachVisual(b) {
     if (e.button !== 0 || throwMode) return;
     e.stopPropagation(); e.preventDefault(); closeCtx();
     canvas.setPointerCapture(e.pointerId);
-    beginPointer(e, b);
+    const look = e.ctrlKey || e.metaKey || free?.ship; // Ctrl or the ship: a drag over a label only turns the camera
+    beginPointer(e, look ? null : b); if (look) drag.noPick = true;
   });
-  el.addEventListener('dblclick', (e) => { e.stopPropagation(); setFocus(b); });
+  el.addEventListener('dblclick', (e) => { e.stopPropagation(); if (e.ctrlKey || e.metaKey || free?.ship) return; setFocus(b); });
   el.addEventListener('contextmenu', (e) => { e.preventDefault(); e.stopPropagation(); openCtx(b, e.clientX, e.clientY); });
   $('labels').appendChild(el);
   b.label = el;
@@ -1068,7 +1069,9 @@ canvas.addEventListener('pointerdown', (e) => {
   canvas.setPointerCapture(e.pointerId);
   if (throwMode && e.button === 0) { startThrow(e); return; }
   document.activeElement?.blur?.();
-  beginPointer(e, e.button === 0 && !walk && !drive ? pickAt(e.clientX, e.clientY) : null); // on the ground a drag only turns the view, never grabs the rover or the planet
+  const look = (e.ctrlKey || e.metaKey) || free?.ship; // Ctrl = only turn the camera (never grab, select or copy a body); the ship never grabs bodies
+  beginPointer(e, e.button === 0 && !walk && !drive && !look ? pickAt(e.clientX, e.clientY) : null); // on the ground a drag only turns the view, never grabs the rover or the planet
+  if (look) drag.noPick = true;
 });
 function beginPointer(e, b) {
   drag = { x: e.clientX, y: e.clientY, moved: 0, look: e.button === 2 || e.shiftKey, button: e.button, shift: e.shiftKey,
@@ -1106,14 +1109,14 @@ canvas.addEventListener('pointerup', (e) => {
   if (throwState) { endThrow(e); return; }
   if (objDrag) { endObjDrag(); drag = null; return; }
   if (drag && drag.moved < 4 && throwMode && drag.button === 2) { setThrowMode(false); drag = null; return; }
-  if (drag && drag.moved < 4) {
+  if (drag && drag.moved < 4 && !drag.noPick) {
     const b = drag.obj || pickAt(e.clientX, e.clientY);
     if (drag.button === 2 && b) openCtx(b, e.clientX, e.clientY);
     else if (drag.button === 0) clickSelect(b, drag.shift);
   }
   drag = null;
 });
-canvas.addEventListener('dblclick', (e) => { const b = pickAt(e.clientX, e.clientY); if (b) setFocus(b); });
+canvas.addEventListener('dblclick', (e) => { if (e.ctrlKey || e.metaKey || free?.ship) return; const b = pickAt(e.clientX, e.clientY); if (b) setFocus(b); });
 const onWheel = (e) => {
   e.preventDefault();
   const zs = SET.zoomSens ?? 1;
@@ -1213,7 +1216,8 @@ window.addEventListener('keydown', (e) => {
     return;
   }
   const combo = comboOf(e);
-  if (!typing && (free || walk || drive) && FLY_KEYS.has(e.code) && !e.ctrlKey && !e.metaKey && !e.altKey) { keys.add(e.code); e.preventDefault(); return; }
+  // in the ship the flight keys keep working while Ctrl is held for looking around (Ctrl+D must not copy a body, Ctrl+A select all...)
+  if (!typing && (free || walk || drive) && FLY_KEYS.has(e.code) && (free?.ship || (!e.ctrlKey && !e.metaKey)) && !e.altKey) { keys.add(e.code); e.preventDefault(); return; }
   if (e.repeat && !['faster', 'slower', 'jumpF', 'jumpB', 'jumpFY', 'jumpBY'].includes(comboMap.global.get(combo))) { if (comboMap.global.has(combo)) e.preventDefault(); return; }
   const id = (free && comboMap.free.get(combo)) || comboMap.global.get(combo);
   if (!id || (typing && !ANY_TIME.has(id))) return;
