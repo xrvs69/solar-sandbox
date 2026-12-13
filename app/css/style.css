@@ -867,3 +867,6 @@ input[type=checkbox] { accent-color: rgb(var(--switch-rgb)); }
 .itabs button { border-radius: var(--r-sm); border: 1px solid transparent; }
 .itabs button.active { background: var(--tab-on-2); border-color: var(--tab-on); color: var(--text); }
 .itabs button.active::after { content: none; display: none; }
+/* v0.23.4: the Obiekty panel scrolls only inside its list (it overflowed by a few px and showed a second scrollbar) */
+#left { overflow: hidden; }
+#bodyList { flex: 1 1 auto; min-height: 0; scrollbar-gutter: stable; }

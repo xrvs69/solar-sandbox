@@ -2440,6 +2440,7 @@ const ISS_PLAYLIST = 'PL2aBZuCeDwlQMf6xMgQAUAY_nbHAgW5jz'; // nasa.gov/live > Sp
 // address (our app is solar://app), whatever Referer header is sent (error 153, "player configuration"). In the
 // app the stream now runs in a <webview>, a page of its own with an https referrer; in a browser it stays an iframe.
 const ISS_SOURCES = [
+  ['ISS na żywo (Ziemia z orbity)', 'https://www.youtube.com/embed/fO9e9jnhYK8?autoplay=1&mute=1&rel=0&modestbranding=1', 'https://www.youtube.com/watch?v=fO9e9jnhYK8'],
   ['Kamery ISS (NASA)', `https://www.youtube.com/embed/videoseries?list=${ISS_PLAYLIST}&autoplay=1&mute=1&rel=0&modestbranding=1`, `https://www.youtube.com/playlist?list=${ISS_PLAYLIST}`],
   ['Kanał NASA na żywo', 'https://www.youtube.com/embed/live_stream?channel=UCLA_DiR1FfKNvjuUpBHmylQ&autoplay=1&mute=1&rel=0', 'https://www.youtube.com/@NASA/streams'],
 ];
