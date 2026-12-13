@@ -17,6 +17,7 @@ import { load as loadPref, save as savePref } from './store.js';
 import { buildSpaceship, shipEnvironment } from './ship.js';
 import { CATALOG, planetsOf, hostOf } from './catalog.js';
 import { colorButton } from './colorpick.js';
+import { buildConstellations, placeConstellationLabels, buildSkyPoints, ALBEDO, lambert } from './render/sky.js';
 import { stateToElements, elementsToState, frameFromPole, ECLIPTIC, COMP, defaultComp, mixRho, setFraction, tiltAxis, spinBasis, angleDeg } from './editor-math.js';
 
 // real spacecraft (see probes.js)
@@ -80,6 +81,10 @@ const skyCam = new THREE.PerspectiveCamera(50, 1, 0.1, 1000);
 const sky = buildSky(); sky.scale.setScalar(100); skyScene.add(sky);
 let stars = null;
 buildStars('textures/stars_hyg.bin').then((p) => { stars = p; p.material.uniforms.uPR.value = pixelRatio; skyScene.add(p); });
+// constellation figures and names, and planets as points of light (render/sky.js); switched in Settings > Sky
+const constel = buildConstellations(); skyScene.add(constel.lines);
+for (const L of constel.labels) { L.el.style.display = 'none'; L.shown = false; $('skyLabels').appendChild(L.el); }
+const skyPts = buildSkyPoints(); skyPts.material.uniforms.uPR.value = pixelRatio; skyScene.add(skyPts);
 
 const hudScene = new THREE.Scene();
 const hudCam = new THREE.OrthographicCamera(-1, 1, 1, -1, -1, 1);
@@ -135,6 +140,7 @@ function resize() {
   skyCam.aspect = w / h; skyCam.updateProjectionMatrix();
   hudCam.left = -w / h; hudCam.right = w / h; hudCam.updateProjectionMatrix();
   if (stars) stars.material.uniforms.uPR.value = pixelRatio;
+  skyPts.material.uniforms.uPR.value = pixelRatio;
 }
 window.addEventListener('resize', resize); resize();
 
@@ -150,7 +156,7 @@ const WARP_MIN = 1, WARP_MAX = 365.25 * 86400 * 1e4; // up to 10 000 years per s
 // JavaScript dates end at ±8.64e15 ms (about the year 275 760): the clock stops just short of that
 const TIME_LIMIT = 8.6e15;
 // user settings (persisted per viewer)
-const SET_DEFAULT = { trailLen: 600, orbitOpacity: 0.45, labelSize: 12, lineMode: 'body', lineColor: '#6cc7ff', fov: 50, accent: '#6cc7ff', mouseSens: 1, zoomSens: 1, invertZoom: false, uiScale: 1,
+const SET_DEFAULT = { constLines: false, constNames: true, constOpacity: 0.4, skyPlanets: true, trailLen: 600, orbitOpacity: 0.45, labelSize: 12, lineMode: 'body', lineColor: '#6cc7ff', fov: 50, accent: '#6cc7ff', mouseSens: 1, zoomSens: 1, invertZoom: false, uiScale: 1,
   // the speed buttons under the time slider (seconds of simulation per second), editable in Settings
   warpPresets: [1, 60, 3600, 86400, 604800, 2629800, 31557600, 315576000, 3155760000, 31557600000] };
 // colours of every window (Settings > Kolory okien); applied as the CSS design tokens in :root
@@ -1145,6 +1151,7 @@ window.addEventListener('keydown', (e) => {
   else if (k === 't') toggleOpt('trails', 'optTrails', 'Ślady');
   else if (k === 'l') toggleOpt('labels', 'optLabels', 'Etykiety');
   else if (k === 'g') toggleOpt('grid', 'optGrid', 'Siatka grawitacji');
+  else if (k === 'y') { SET.constLines = !SET.constLines; commit(); syncSkySettings(); toast(`Gwiazdozbiory: ${SET.constLines ? 'włączone' : 'wyłączone'}`); }
   else if (k === 'p') toggleOpt('predict', 'optPredict', 'Przewidywanie toru');
   else if (k === 'j') toggleOpt('hz', 'optHZ', 'Strefy życia');
   else if (k === 'u') toggleOpt('hill', 'optHill', 'Sfera Hilla i granica Roche\'a');
@@ -3074,8 +3081,71 @@ function updateVisuals(frame, dtReal, tSec) {
   const sb = +$('starBright').value * (1 - 0.97 * day) * (1 - 0.6 * glare) * cosmosSky;
   if (stars) stars.material.uniforms.uBright.value = sb;
   sky.material.color.setScalar(0.34 * sb);
+  updateSky(sb, (1 - 0.97 * day) * (1 - 0.6 * glare) * cosmosSky, W, H);
   lensPass.enabled = n > 0 || frame < 3; // first frames compile the lensing shader up front
   updateFlare(dtReal);
+}
+
+// ---------------------------------------------------------------- night sky: constellations and planets as points
+const _sk = new THREE.Vector3(), _sk2 = new THREE.Vector3(), _sk3 = new THREE.Vector3(), _zeroV = new THREE.Vector3();
+function updateSky(sb, skyFade, W, H) {
+  const obs = stars ? stars.material.uniforms.uObs.value : _zeroV;
+  // constellations
+  const on = !!SET.constLines;
+  constel.lines.visible = on;
+  const cu = constel.lines.material.uniforms;
+  cu.uObs.value.copy(obs);
+  cu.uOpacity.value = (SET.constOpacity ?? 0.4) * skyFade;
+  // names: hidden behind the ground you stand on and behind any planet that fills a good part of the view
+  const blockers = [];
+  for (const b of sim.bodies) if (b.vis && !b.vis.probe && !b.hidden && b.vis.group.visible && (b.screenR || 0) > 20) blockers.push([_sk3.copy(b.vis.group.position).sub(camera.position).clone(), (b.rShow ?? sim.rad[b.index]) * 1.002]);
+  const hidden = blockers.length ? (dir) => blockers.some(([c, R]) => { const t = c.dot(dir); return t > 0 && c.lengthSq() - t * t < R * R; }) || false : null;
+  placeConstellationLabels(constel, skyCam, obs, W, H, on && SET.constNames ? Math.min(1, skyFade * 1.2) : 0, hidden);
+  // planets, moons and small bodies as points of light at their apparent magnitude
+  const A = skyPts.geometry.attributes, max = skyPts.userData.max;
+  let n = 0;
+  if (SET.skyPlanets) for (const b of sim.bodies) {
+    const v = b.vis;
+    if (!v || b.star || b.blackHole || v.probe || b.hidden || !v.group.visible || n >= max) continue;
+    const sR = b.screenR || 0;
+    if (sR > 3) continue; // a real disc: the mesh draws it
+    const i = b.index, R = sim.rad[i];
+    if ((visFrame + i) % 120 === 0 || !b._skyStar || !b._skyStar.vis || !sim.bodies.includes(b._skyStar)) b._skyStar = brightestStarFor(i);
+    const st = b._skyStar;
+    if (!st || !st.vis) continue;
+    _sk.copy(v.group.position).sub(camera.position);
+    const d = _sk.length();
+    if (!(d > R * 1.01)) continue;
+    _sk.divideScalar(d);
+    _sk2.copy(st.vis.group.position).sub(v.group.position);
+    const r = _sk2.length();
+    const alpha = Math.acos(THREE.MathUtils.clamp(-_sk2.dot(_sk) / r, -1, 1)); // star - body - observer
+    const p = b.def.albedo ?? ALBEDO[b.def.id] ?? (b.def.type === 'comet' ? 0.04 : 0.3);
+    const F = p * (R / d) ** 2 * srcLum(st) / (r / AU) ** 2 * lambert(alpha);
+    if (!(F > 0)) continue;
+    // blend into the mesh as the disc grows past a pixel or two
+    const m = -26.74 - 2.5 * Math.log10(F) - 2.5 * Math.log10(Math.max(1e-4, 1 - THREE.MathUtils.smoothstep(sR, 1.2, 3)));
+    if (!(m < 12)) continue;
+    A.position.setXYZ(n, _sk.x, _sk.y, _sk.z);
+    _skc.set(b.color || '#ffffff').lerp(_skw, 0.45);
+    A.color.setXYZ(n, _skc.r, _skc.g, _skc.b);
+    A.mag.setX(n, m);
+    skyIds[n] = b.id;
+    n++;
+  }
+  skyPts.geometry.setDrawRange(0, n);
+  if (n) { A.position.needsUpdate = A.color.needsUpdate = A.mag.needsUpdate = true; }
+  skyPts.material.uniforms.uBright.value = sb;
+}
+const _skc = new THREE.Color(), _skw = new THREE.Color(1, 1, 1), skyIds = [];
+// test hook: the sky points drawn last frame with their magnitude and screen position
+function skyDebug() {
+  const A = skyPts.geometry.attributes, out = [];
+  for (let k = 0; k < skyPts.geometry.drawRange.count; k++) {
+    const q = new THREE.Vector3(A.position.getX(k), A.position.getY(k), A.position.getZ(k)).multiplyScalar(50).project(skyCam);
+    out.push({ id: skyIds[k], m: +A.mag.getX(k).toFixed(2), x: Math.round((q.x + 1) / 2 * innerWidth), y: Math.round((1 - q.y) / 2 * innerHeight), front: q.z < 1 });
+  }
+  return out;
 }
 
 const _d = new THREE.Vector3(), _e = new THREE.Vector3();
@@ -3516,7 +3586,7 @@ applyOpts();
 updateUndoButtons();
 initHD();
 $('driveBtn').onclick = () => { if (focus?.def?.probe) enterDrive(focus.def.probe); };
-window.__solar = { get simTime() { return simTime; }, get rateAvg() { return rateAvg; }, get fastOn() { return fastOn; }, renderer, get belts() { return belts; }, advanceRaw: (sec, chunk = 86400) => { let left = sec; while (left > 0) { const pre = swarmPre(); const d = sim.advance(Math.min(chunk, left), 1e9); debris.advance(sim, d); simTime += d * 1000; left -= d; processEvents(); swarmPost(pre); } }, spawnPresetAt: (id, rel, vel, refId) => { const b = spawnPreset(PRESETS.find((p) => p.id === id), rel, vel, bodyById(refId || 'sun')); afterStructureChange(); return b.id; }, get drive() { return drive; }, enterDrive: (...a) => enterDrive(...a), exitDrive: () => exitDrive(false), enterWalk: (la, lo, id) => enterWalk(la, lo, '', bodyById(id)), latLonAt: (x, y, id) => latLonAt(x, y, bodyById(id)), get terrQ() { return terrQ; }, camPos: () => camera.position.toArray(), get terrains() { return terrains; }, focusNow: (id, d) => { const b = sim.bodies.find((x) => x.id === id); focus = b; transition = null; cam.dist = cam.distT = d || b.radius * 4; buildInfo(); }, sim, scene, get focus() { return focus; }, setFocus, cam, setWarp, togglePause, resetToDate, S, api, undo, redo, debris, composer, jump, get selection() { return selection; }, get pred() { return predShown; }, trip: { start: (id) => startTrip(id), get state() { return trip; }, lock: (id) => lockOn(id), scale: (i) => zoomToScale(i), get cosmos() { return cosmos; }, materialize: (id) => materialize(tripFind(id)) }, spawnCatalog: (id, rel) => { const b = spawnPreset(CATALOG.find((c) => c.id === id), rel || [0, 0, 0], [0, 0, 0]); afterStructureChange(); return b.id; }, get free() { return free; }, get walk() { return walk; }, walkSet: (o) => { if (walk) Object.assign(walk, o); }, get ground() { return ground; }, shipView: (x, y, z, rx, ry) => { shipGroup.position.set(x, y, z); if (free?.ship) { free.ship.fixView = [x, y, z, rx, ry]; } } };
+window.__solar = { skyDebug: () => skyDebug(), get SET() { return SET; }, commitSettings: () => { commit(); }, get simTime() { return simTime; }, get rateAvg() { return rateAvg; }, get fastOn() { return fastOn; }, renderer, get belts() { return belts; }, advanceRaw: (sec, chunk = 86400) => { let left = sec; while (left > 0) { const pre = swarmPre(); const d = sim.advance(Math.min(chunk, left), 1e9); debris.advance(sim, d); simTime += d * 1000; left -= d; processEvents(); swarmPost(pre); } }, spawnPresetAt: (id, rel, vel, refId) => { const b = spawnPreset(PRESETS.find((p) => p.id === id), rel, vel, bodyById(refId || 'sun')); afterStructureChange(); return b.id; }, get drive() { return drive; }, enterDrive: (...a) => enterDrive(...a), exitDrive: () => exitDrive(false), enterWalk: (la, lo, id) => enterWalk(la, lo, '', bodyById(id)), latLonAt: (x, y, id) => latLonAt(x, y, bodyById(id)), get terrQ() { return terrQ; }, camPos: () => camera.position.toArray(), get terrains() { return terrains; }, focusNow: (id, d) => { const b = sim.bodies.find((x) => x.id === id); focus = b; transition = null; cam.dist = cam.distT = d || b.radius * 4; buildInfo(); }, sim, scene, get focus() { return focus; }, setFocus, cam, setWarp, togglePause, resetToDate, S, api, undo, redo, debris, composer, jump, get selection() { return selection; }, get pred() { return predShown; }, trip: { start: (id) => startTrip(id), get state() { return trip; }, lock: (id) => lockOn(id), scale: (i) => zoomToScale(i), get cosmos() { return cosmos; }, materialize: (id) => materialize(tripFind(id)) }, spawnCatalog: (id, rel) => { const b = spawnPreset(CATALOG.find((c) => c.id === id), rel || [0, 0, 0], [0, 0, 0]); afterStructureChange(); return b.id; }, get free() { return free; }, get walk() { return walk; }, walkSet: (o) => { if (walk) Object.assign(walk, o); }, get ground() { return ground; }, shipView: (x, y, z, rx, ry) => { shipGroup.position.set(x, y, z); if (free?.ship) { free.ship.fixView = [x, y, z, rx, ry]; } } };
 // pre-compile the shaders used by collision fragments and flashes so the first impact does not hitch
 try {
   const warm = buildVisual({ id: 'frag_warm', gen: 1, radius: 1, color: '#c98a5a', GM: 1, def: { type: 'custom', procedural: { base: '#6b4a34', light: '#d8a070', dark: '#2a1a12', craters: 0.4 } } }, quality);
@@ -3599,7 +3669,7 @@ function placeFromCatalog(item, system) {
   }
   function render() {
     const q = $('catSearch').value.trim().toLowerCase();
-    const items = CATALOG.filter((c) => (filter === 'all' || c.cat === filter) && (!q || c.name.toLowerCase().includes(q) || (c.host || '').includes(q)));
+    const items = CATALOG.filter((c) => (filter === 'all' ? c.cat !== 'near' : c.cat === filter) && (!q || c.name.toLowerCase().includes(q) || (c.host || '').includes(q)));
     list.innerHTML = '';
     items.slice(0, 400).forEach((c) => list.appendChild(row(c)));
     if (!items.length) list.innerHTML = '<p class="hint">Brak wyników.</p>';
@@ -3668,6 +3738,7 @@ function applySettings() {
   const t = (id, v) => { $(id).textContent = v; };
   t('setTrailVal', SET.trailLen); t('setOrbitVal', Math.round(SET.orbitOpacity * 100) + '%'); t('setLabelVal', SET.labelSize + ' px');
   t('setUiVal', Math.round(SET.uiScale * 100) + '%'); t('setFovVal', SET.fov + '°'); t('setSensVal', SET.mouseSens.toFixed(1).replace('.', ',') + '×'); t('setZoomVal', (SET.zoomSens ?? 1).toFixed(1).replace('.', ',') + '×');
+  t('setConstOpVal', Math.round((SET.constOpacity ?? 0.4) * 100) + '%');
   document.querySelectorAll('#setLineMode button').forEach((b) => b.classList.toggle('active', b.dataset.v === SET.lineMode));
   if (!document.querySelector('#settingsOverlay .color-btn.open')) {
     colorButton($('setLineColor'), SET.lineColor, (c) => { SET.lineColor = c; SET.lineMode = 'single'; commit(); });
@@ -3710,7 +3781,7 @@ $('thReset').onclick = () => { SET.theme = { ...THEME_DEFAULT }; SET.accent = SE
 function openSettings() {
   $('setTrail').value = SET.trailLen; $('setOrbit').value = SET.orbitOpacity; $('setLabel').value = SET.labelSize;
   $('setUi').value = SET.uiScale; $('setFov').value = SET.fov; $('setSens').value = SET.mouseSens; $('setZoom').value = SET.zoomSens ?? 1; $('setInvert').checked = SET.invertZoom;
-  syncThemeSliders(); applySettings(); buildWarpPresetEditor(); $('settingsOverlay').classList.add('show');
+  syncSkySettings(); syncThemeSliders(); applySettings(); buildWarpPresetEditor(); $('settingsOverlay').classList.add('show');
 }
 // Settings > time speed buttons: remove with the cross, add a value with its unit, or go back to the default list
 function buildWarpPresetEditor() {
@@ -3747,9 +3818,20 @@ syncViewZoom();
 $('setUi').onchange = (e) => { SET.uiScale = +e.target.value; commit(); };
 $('setUi').oninput = (e) => { $('setUiVal').textContent = Math.round(+e.target.value * 100) + '%'; };
 $('setInvert').onchange = (e) => { SET.invertZoom = e.target.checked; commit(); };
+// Settings > Sky: constellation lines and names, planets as points of light
+function syncSkySettings() {
+  $('setConstLines').checked = !!SET.constLines; $('setConstNames').checked = SET.constNames !== false; $('setSkyPlanets').checked = SET.skyPlanets !== false;
+  $('setConstOp').value = SET.constOpacity ?? 0.4;
+  $('setConstNames').disabled = $('setConstOp').disabled = !SET.constLines;
+  $('setConstNames').closest('.switch').classList.toggle('off', !SET.constLines); $('setConstOp').closest('.srow').classList.toggle('off', !SET.constLines);
+}
+$('setConstLines').onchange = (e) => { SET.constLines = e.target.checked; commit(); syncSkySettings(); };
+$('setConstNames').onchange = (e) => { SET.constNames = e.target.checked; commit(); };
+$('setSkyPlanets').onchange = (e) => { SET.skyPlanets = e.target.checked; commit(); };
+bindRange('setConstOp', 'constOpacity');
 document.querySelectorAll('#setLineMode button').forEach((b) => { b.onclick = () => { SET.lineMode = b.dataset.v; commit(); }; });
 // resets only the open tab
-const RESET_KEYS = { view: ['trailLen', 'orbitOpacity', 'lineMode', 'lineColor'], ui: ['labelSize', 'uiScale'], theme: ['accent'], time: ['warpPresets'], cam: ['fov', 'mouseSens', 'zoomSens', 'invertZoom'] };
+const RESET_KEYS = { view: ['trailLen', 'orbitOpacity', 'lineMode', 'lineColor', 'constLines', 'constNames', 'constOpacity', 'skyPlanets'], ui: ['labelSize', 'uiScale'], theme: ['accent'], time: ['warpPresets'], cam: ['fov', 'mouseSens', 'zoomSens', 'invertZoom'] };
 $('setReset').onclick = () => {
   const tab = $('setReset').dataset.st || 'view';
   for (const k of RESET_KEYS[tab]) SET[k] = Array.isArray(SET_DEFAULT[k]) ? [...SET_DEFAULT[k]] : SET_DEFAULT[k];
@@ -4639,7 +4721,7 @@ function materialize(t) {
       const [A, B] = pre, M = A.GM + B.GM, st = orbitState(M, t.bin.a * AU, t.bin.e, 0.4);
       starBodies.push(tag(spawnPreset(A, add(P, scale(st.pos, -B.GM / M)), scale(st.vel, -B.GM / M), null, A.name)));
       starBodies.push(tag(spawnPreset(B, add(P, scale(st.pos, A.GM / M)), scale(st.vel, A.GM / M), null, B.name)));
-    } else pre.forEach((c, k) => starBodies.push(tag(spawnPreset(c, add(P, [k * 0.3 * TLY, k * 0.1 * TLY, 0]), [0, 0, 0], null, c.name)))); // e.g. R136a1 and Melnick 34, about a light year apart
+    } else pre.forEach((c, k) => starBodies.push(tag(spawnPreset(c, add(P, t.starPos ? t.starPos[k] : [k * 0.3 * TLY, k * 0.1 * TLY, 0]), [0, 0, 0], null, c.name)))); // e.g. R136a1 and Melnick 34, about a light year apart
     for (let i = 0; i < starBodies.length; i++) {
       const sb = starBodies[i];
       for (const p of planetsOf(pre[i].key)) {
@@ -4822,14 +4904,16 @@ function fmtYears(y) {
 let tripFilter = 'stars';
 function tripMeta(t) {
   if (t.cosmic) return { col: t.kind === 'center' ? '#ffcf8a' : t.kind === 'universe' ? '#ff7a50' : t.kind === 'super' ? '#7fa2ff' : t.kind === 'nebula' ? '#ff9ac8' : t.kind === 'starcluster' ? '#ffe6a8' : t.kind === 'void' ? '#6a6f80' : t.kind === 'quasar' ? '#b9a6ff' : t.kind === 'bcg' ? '#ffd9a0' : '#c9d6ff', sub: { center: 'centrum Galaktyki', galaxy: 'galaktyka', dwarf: 'galaktyka karłowata', group: 'grupa galaktyk', cluster: 'gromada galaktyk', super: 'supergromada', universe: 'cały Wszechświat', bcg: 'galaktyka w centrum gromady', quasar: 'kwazar', nebula: 'mgławica', starcluster: 'gromada gwiazd', void: 'pustka kosmiczna' }[t.kind], planets: 0 };
-  const st = t.stars.map((k) => CATALOG.find((c) => c.key === k && (c.cat === 'star' || c.cat === 'exotic' || c.cat === 'bh'))).filter(Boolean);
+  const st = t.stars.map((k) => CATALOG.find((c) => c.key === k && (c.cat === 'star' || c.cat === 'near' || c.cat === 'exotic' || c.cat === 'bh'))).filter(Boolean);
   const pl = t.home ? 8 : t.stars.reduce((n, k) => n + planetsOf(k).length, 0) + (t.solo?.length || 0);
   const solo = (t.solo || []).map((id) => CATALOG.find((c) => c.id === id)).filter(Boolean);
   return { col: t.home ? '#ffcc66' : st[0]?.color || solo[0]?.color || '#fff', sub: t.home ? 'nasz dom' : solo.length ? 'planeta bez gwiazdy w katalogu' : st.map((s) => s.kind || (s.blackHole ? 'czarna dziura' : '')).filter((v, i, a) => v && a.indexOf(v) === i).join(', '), planets: pl, st };
 }
 function renderTripList() {
   const q = $('tripSearch').value.trim().toLowerCase();
-  const list = tripAll().filter((t) => (tripFilter === 'cosmic' ? t.cosmic : !t.cosmic && (tripFilter === 'stars' || tripMeta(t).planets > 0 && !t.home)) && (!q || t.name.toLowerCase().includes(q)));
+  const PC16 = 16 * PC_KM / TLY;
+  let list = tripAll().filter((t) => (tripFilter === 'cosmic' ? t.cosmic : tripFilter === 'near16' ? !t.cosmic && !t.home && t.ly <= PC16 : !t.cosmic && !t.near16 && (tripFilter === 'stars' || tripMeta(t).planets > 0 && !t.home)) && (!q || t.name.toLowerCase().includes(q)));
+  if (tripFilter === 'near16') list = list.sort((a, b) => a.ly - b.ly);
   $('tripList').innerHTML = list.map((t) => {
     const m = tripMeta(t);
     return `<button class="cat-row trip-row${t.id === tripSel ? ' active' : ''}" data-id="${t.id}"><span class="orb" style="background:${m.col}"></span><span class="cr-t"><b>${t.name}</b><small>${m.sub}${m.planets ? ` · ${m.planets} ${m.planets === 1 ? 'planeta' : m.planets < 5 ? 'planety' : 'planet'}` : ''}</small></span><span class="trip-d" data-d="${t.id}"></span></button>`;
@@ -4845,7 +4929,7 @@ function renderTripDetail() {
   const m = tripMeta(t), d = tripDistFrom(t), v = tripAutoSpeed ? autoCruise(d) : tripSpeedV;
   const lightY = len(tripPos(t)) / TLY, voyager = d / 17 / 3.15576e7;
   const active = trip && trip.t === t;
-  const members = t.cosmic ? '' : t.home ? '' : `<p class="trip-mem">${(t.solo || []).map((id) => `<b>${CATALOG.find((c) => c.id === id)?.name || ''}</b>`).join('<br>')}${t.stars.map((k) => { const s = CATALOG.find((c) => c.key === k && (c.cat === 'star' || c.cat === 'exotic' || c.cat === 'bh')); const pl = planetsOf(k); return s ? `<b>${s.name}</b>${pl.length ? ': ' + pl.map((p) => p.name.replace(s.name.split(' (')[0] + ' ', '')).join(', ') : ''}` : ''; }).join('<br>')}</p>`;
+  const members = t.cosmic ? '' : t.home ? '' : `<p class="trip-mem">${(t.solo || []).map((id) => `<b>${CATALOG.find((c) => c.id === id)?.name || ''}</b>`).join('<br>')}${t.stars.map((k) => { const s = CATALOG.find((c) => c.key === k && (c.cat === 'star' || c.cat === 'near' || c.cat === 'exotic' || c.cat === 'bh')); const pl = planetsOf(k); return s ? `<b>${s.name}</b>${s.cat === 'near' ? ` <span class="dim">${s.kind}${s.spect ? ' ' + s.spect : ''}</span>` : ''}${pl.length ? ': ' + pl.map((p) => p.name.replace(s.name.split(' (')[0] + ' ', '')).join(', ') : ''}` : ''; }).join('<br>')}</p>`;
   el.innerHTML = `<h4>${t.name}</h4><p class="hint">${t.note || ''}</p>${members}
     <table class="trip-facts">
       <tr><td>Odległość od Ciebie</td><td>${t.home && d < 200 * AU ? 'jesteś na miejscu' : fmtDist(d)}</td></tr>
@@ -4861,7 +4945,7 @@ function fmtEtaD(s) { return s < 60 ? Math.round(s) + ' s' : s < 3600 ? Math.rou
 function tripSelect(id) {
   const t = tripFind(id); if (!t) return;
   tripSel = id;
-  tripFilter = t.cosmic ? 'cosmic' : tripFilter === 'cosmic' ? 'stars' : tripFilter;
+  tripFilter = t.cosmic ? 'cosmic' : t.near16 ? 'near16' : tripFilter === 'cosmic' ? 'stars' : tripFilter;
   document.querySelectorAll('#tripFilter button').forEach((b) => b.classList.toggle('active', b.dataset.f === tripFilter));
   renderTripList(); renderTripDetail();
   $('tripList').querySelector('.active')?.scrollIntoView({ block: 'nearest' });

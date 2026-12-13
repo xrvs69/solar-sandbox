@@ -183,6 +183,12 @@ label.chk kbd { margin-left: auto; }
 
 /* --------------------------------------------------------- labels */
 #labels { position: fixed; inset: 0; pointer-events: none; overflow: hidden; }
+/* constellation names on the sky (render/sky.js): quiet, spaced capitals under the object labels */
+#skyLabels { position: fixed; inset: 0; pointer-events: none; overflow: hidden; }
+body.hide-ui #skyLabels { display: block; }
+.clabel { position: absolute; left: 0; top: 0; white-space: nowrap; font-size: calc(var(--label-size, 12px) - 2px); letter-spacing: .14em; text-transform: uppercase;
+  color: rgba(140, 175, 230, 0.78); text-shadow: 0 0 3px #000, 0 0 2px #000; font-weight: 500; }
+.clabel.major { color: rgba(160, 195, 245, 0.9); }
 .label { position: absolute; left: 0; top: 0; pointer-events: auto; cursor: pointer; white-space: nowrap; display: flex; align-items: center;
   font-size: var(--label-size, 12px); color: #e9eff9; text-shadow: 0 0 4px #000, 0 0 2px #000; margin: -6px 0 0 -4px; }
 .label.moon, .label.custom { font-size: 11px; color: #b9c4d6; }
@@ -236,6 +242,7 @@ button.primary { gap: 8px; padding: 9px 11px; }
 
 label.switch { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 6px 0; cursor: pointer; }
 label.switch + label.switch { border-top: 1px solid rgba(150, 175, 220, 0.07); }
+.settings-body .off { opacity: .45; pointer-events: none; }
 label.switch input { -webkit-appearance: none; appearance: none; position: relative; flex: none; width: 32px; height: 18px; padding: 0; margin: 0;
   border-radius: 99px; background: rgba(255,255,255,.12); border: 1px solid var(--line-2); cursor: pointer; transition: background .18s, border-color .18s; }
 label.switch input::after { content: ''; position: absolute; top: 2px; left: 2px; width: 12px; height: 12px; border-radius: 50%; background: #aeb8c8; transition: transform .18s, background .18s; }

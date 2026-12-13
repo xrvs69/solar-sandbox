@@ -407,27 +407,10 @@ function bvToRgb(bv) {
   return c;
 }
 
-// Star field from the HYG catalogue: [direction x, y, z (three.js frame), magnitude, B-V, distance pc] per star.
-// The directions are seen from the Sun; uObs (the observer's offset from the Sun in parsecs) moves every star
-// to where it really appears from elsewhere, so the constellations shift and stars brighten as you travel.
-export async function buildStars(url) {
-  const buf = await (await fetch(url)).arrayBuffer();
-  const f = new Float32Array(buf);
-  const n = f.length / 6;
-  const pos = new Float32Array(n * 3), col = new Float32Array(n * 3), mag = new Float32Array(n), dist = new Float32Array(n);
-  for (let i = 0; i < n; i++) {
-    pos.set([f[i * 6], f[i * 6 + 1], f[i * 6 + 2]], i * 3);
-    mag[i] = f[i * 6 + 3];
-    const c = bvToRgb(f[i * 6 + 4]);
-    col.set([c.r, c.g, c.b], i * 3);
-    dist[i] = f[i * 6 + 5];
-  }
-  const g = new THREE.BufferGeometry();
-  g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
-  g.setAttribute('color', new THREE.BufferAttribute(col, 3));
-  g.setAttribute('mag', new THREE.BufferAttribute(mag, 1));
-  g.setAttribute('dist', new THREE.BufferAttribute(dist, 1));
-  const m = new THREE.ShaderMaterial({
+// Point-star material shared by the HYG field and the planets seen in the sky (render/sky.js): a magnitude m maps
+// to the same size and brightness everywhere, so Venus and Sirius compare as they do in the real sky.
+export function starMaterial() {
+  return new THREE.ShaderMaterial({
     uniforms: { uScale: { value: 1 }, uBright: { value: 1 }, uPR: { value: 1 }, uObs: { value: new THREE.Vector3() } },
     vertexShader: /* glsl */`
       attribute float mag, dist; attribute vec3 color; varying vec3 vC; varying float vI;
@@ -456,6 +439,29 @@ export async function buildStars(url) {
       }`,
     blending: THREE.AdditiveBlending, depthWrite: false, transparent: true,
   });
+}
+
+// Star field from the HYG catalogue: [direction x, y, z (three.js frame), magnitude, B-V, distance pc] per star.
+// The directions are seen from the Sun; uObs (the observer's offset from the Sun in parsecs) moves every star
+// to where it really appears from elsewhere, so the constellations shift and stars brighten as you travel.
+export async function buildStars(url) {
+  const buf = await (await fetch(url)).arrayBuffer();
+  const f = new Float32Array(buf);
+  const n = f.length / 6;
+  const pos = new Float32Array(n * 3), col = new Float32Array(n * 3), mag = new Float32Array(n), dist = new Float32Array(n);
+  for (let i = 0; i < n; i++) {
+    pos.set([f[i * 6], f[i * 6 + 1], f[i * 6 + 2]], i * 3);
+    mag[i] = f[i * 6 + 3];
+    const c = bvToRgb(f[i * 6 + 4]);
+    col.set([c.r, c.g, c.b], i * 3);
+    dist[i] = f[i * 6 + 5];
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+  g.setAttribute('color', new THREE.BufferAttribute(col, 3));
+  g.setAttribute('mag', new THREE.BufferAttribute(mag, 1));
+  g.setAttribute('dist', new THREE.BufferAttribute(dist, 1));
+  const m = starMaterial();
   const pts = new THREE.Points(g, m);
   pts.frustumCulled = false;
   return pts;

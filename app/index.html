@@ -12,6 +12,7 @@
 </head>
 <body>
 <canvas id="view"></canvas>
+<div id="skyLabels"></div>
 <div id="labels"></div>
 
 <header id="titlebar">
@@ -208,7 +209,7 @@
   <section data-pane="trip" class="pane">
     <p class="hint">Wybierz cel. Autopilot obróci kamerę, rozpędzi się i wyhamuje przy celu. Prędkość zmieniasz suwakiem albo klawiszami 1–9. Kółkiem oddalasz kamerę od statku i widzisz trajektorię, myszą się rozglądasz. W/S/A/D przejmuje stery.</p>
     <input id="tripSearch" type="search" placeholder="Szukaj gwiazdy, galaktyki, gromady…" spellcheck="false">
-    <div class="seg" id="tripFilter"><button data-f="stars" class="active">Gwiazdy</button><button data-f="planets">Z planetami</button><button data-f="cosmic">Galaktyki i dalej</button></div>
+    <div class="seg" id="tripFilter"><button data-f="stars" class="active">Gwiazdy</button><button data-f="planets">Z planetami</button><button data-f="near16" title="Wszystkie gwiazdy i brązowe karły bliżej niż 16 parseków (52 lata świetlne)">Do 16 pc</button><button data-f="cosmic">Galaktyki i dalej</button></div>
     <div id="tripList"></div>
     <div id="tripDetail"></div>
     <h4>Prędkość podróży</h4>
@@ -409,6 +410,14 @@
           <button id="setWarpAdd" class="primary">Dodaj</button>
         </div>
         <button id="setWarpDefault" class="ghost small-btn">Przywróć domyślne przyciski</button>
+      </section>
+      <section data-st="view">
+        <h4>Niebo</h4>
+        <label class="switch"><span>Gwiazdozbiory (linie między gwiazdami) <kbd>Y</kbd></span><input id="setConstLines" type="checkbox"></label>
+        <label class="switch"><span>Nazwy gwiazdozbiorów</span><input id="setConstNames" type="checkbox"></label>
+        <div class="srow"><span>Jasność linii gwiazdozbiorów <b id="setConstOpVal"></b></span><input id="setConstOp" type="range" min="0.1" max="1" step="0.05"></div>
+        <label class="switch"><span>Planety i księżyce na niebie jako punkty światła</span><input id="setSkyPlanets" type="checkbox"></label>
+        <p class="hint">Planety świecą w swoich prawdziwych miejscach i z prawdziwą jasnością, także gdy stoisz na powierzchni innego ciała. Gwiazdozbiory zmieniają kształt, gdy odlatujesz do innej gwiazdy.</p>
       </section>
       <section data-st="cam">
         <h4>Kamera</h4>
