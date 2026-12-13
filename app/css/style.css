@@ -595,6 +595,9 @@ textarea:focus { border-color: var(--accent); outline: none; }
 .tb-actions button:hover { background: var(--bg-3); color: #fff; }
 .tb-actions button:hover svg { stroke: #fff; }
 .tb-actions .sep { height: 16px; margin: 0 var(--s2); }
+.tb-actions button.on { background: var(--accent-2); }
+.tb-actions button.on svg { stroke: var(--accent); }
+.tb-actions button.on svg circle { color: var(--accent); }
 .tb-brand { font-size: var(--fs-md); }
 
 /* panels */

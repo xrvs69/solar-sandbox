@@ -165,7 +165,7 @@ function fmtYearFar(t) { // a year far from now, in words: "rok 1,25 mln", "1,3 
   return y < 0 ? `${num}${u} lat p.n.e.` : `rok ${num}${u}`;
 }
 // user settings (persisted per viewer)
-const SET_DEFAULT = { constLines: false, constNames: true, constOpacity: 0.4, skyPlanets: true, trailLen: 600, orbitOpacity: 0.45, labelSize: 12, lineMode: 'body', lineColor: '#6cc7ff', fov: 50, mouseSens: 1, zoomSens: 1, invertZoom: false, uiScale: 1,
+const SET_DEFAULT = { constLines: false, constNames: true, constOpacity: 0.55, skyPlanets: true, trailLen: 600, orbitOpacity: 0.45, labelSize: 12, lineMode: 'body', lineColor: '#6cc7ff', fov: 50, mouseSens: 1, zoomSens: 1, invertZoom: false, uiScale: 1,
   // the speed buttons under the time slider (seconds of simulation per second), editable in Settings
   warpPresets: [1, 60, 3600, 86400, 604800, 2629800, 31557600, 315576000, 3155760000, 31557600000] };
 // colours of every window (Settings > Kolory okien); applied as the CSS design tokens in :root
@@ -2831,6 +2831,7 @@ document.querySelectorAll('[data-act]').forEach((b) => { b.onclick = () => {
   else if (a === 'lock') { const l = layout.toggleLock(); syncLockBtn(); toast(l ? 'Układ paneli zablokowany' : 'Panele można przesuwać (uchwyt u góry) i zmieniać ich rozmiar (krawędzie)'); }
   else if (a === 'layout') toggleLayoutEdit();
   else if (a === 'real') realReset();
+  else if (a === 'const') { SET.constLines = !SET.constLines; commit(); syncSkySettings(); toast(`Gwiazdozbiory: ${SET.constLines ? 'włączone' : 'wyłączone'}`); }
   else if (a === 'walk') { if (walk) exitWalk(); if (drive) exitDrive(true); else enterWalkPicker(); }
   else if (a === 'full') { if (document.fullscreenElement) document.exitFullscreen(); else document.documentElement.requestFullscreen(); }
 }; });
@@ -3370,7 +3371,7 @@ function updateSky(sb, skyFade, W, H) {
   const cu = constel.lines.material.uniforms;
   cu.uObs.value.copy(obs);
   if (stars) cu.uYr.value = stars.material.uniforms.uYr.value;
-  cu.uOpacity.value = (SET.constOpacity ?? 0.4) * skyFade;
+  cu.uOpacity.value = (SET.constOpacity ?? 0.55) * skyFade;
   // names: hidden behind the ground you stand on and behind any planet that fills a good part of the view
   const blockers = [];
   for (const b of sim.bodies) if (b.vis && !b.vis.probe && !b.hidden && b.vis.group.visible && (b.screenR || 0) > 20) blockers.push([_sk3.copy(b.vis.group.position).sub(camera.position).clone(), (b.rShow ?? sim.rad[b.index]) * 1.002]);
@@ -4014,7 +4015,7 @@ function applySettings() {
   const t = (id, v) => { $(id).textContent = v; };
   t('setTrailVal', SET.trailLen); t('setOrbitVal', Math.round(SET.orbitOpacity * 100) + '%'); t('setLabelVal', SET.labelSize + ' px');
   t('setUiVal', Math.round(SET.uiScale * 100) + '%'); t('setFovVal', SET.fov + '°'); t('setSensVal', SET.mouseSens.toFixed(1).replace('.', ',') + '×'); t('setZoomVal', (SET.zoomSens ?? 1).toFixed(1).replace('.', ',') + '×');
-  t('setConstOpVal', Math.round((SET.constOpacity ?? 0.4) * 100) + '%');
+  t('setConstOpVal', Math.round((SET.constOpacity ?? 0.55) * 100) + '%');
   document.querySelectorAll('#setLineMode button').forEach((b) => b.classList.toggle('active', b.dataset.v === SET.lineMode));
   if (!document.querySelector('#settingsOverlay .color-btn.open')) {
     colorButton($('setLineColor'), SET.lineColor, (c) => { SET.lineColor = c; SET.lineMode = 'single'; commit(); });
@@ -4119,11 +4120,13 @@ $('setUi').oninput = (e) => { $('setUiVal').textContent = Math.round(+e.target.v
 $('setInvert').onchange = (e) => { SET.invertZoom = e.target.checked; commit(); };
 // Settings > Sky: constellation lines and names, planets as points of light
 function syncSkySettings() {
-  $('setConstLines').checked = !!SET.constLines; $('setConstNames').checked = SET.constNames !== false; $('setSkyPlanets').checked = SET.skyPlanets !== false;
-  $('setConstOp').value = SET.constOpacity ?? 0.4;
+  $('setConstLines').checked = $('viewConst').checked = !!SET.constLines; $('constBtn').classList.toggle('on', !!SET.constLines); $('setConstNames').checked = SET.constNames !== false; $('setSkyPlanets').checked = SET.skyPlanets !== false;
+  $('setConstOp').value = SET.constOpacity ?? 0.55;
   $('setConstNames').disabled = $('setConstOp').disabled = !SET.constLines;
   $('setConstNames').closest('.switch').classList.toggle('off', !SET.constLines); $('setConstOp').closest('.srow').classList.toggle('off', !SET.constLines);
 }
+syncSkySettings();
+$('viewConst').onchange = (e) => { SET.constLines = e.target.checked; commit(); syncSkySettings(); };
 $('setConstLines').onchange = (e) => { SET.constLines = e.target.checked; commit(); syncSkySettings(); };
 $('setConstNames').onchange = (e) => { SET.constNames = e.target.checked; commit(); };
 $('setSkyPlanets').onchange = (e) => { SET.skyPlanets = e.target.checked; commit(); };
