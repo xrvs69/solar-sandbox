@@ -179,7 +179,6 @@
   </section>
 
   <section data-pane="add" class="pane">
-    <p class="hint">Wybierz obiekt, potem kliknij i przeciągnij w widoku. Strzałka to prędkość względem obserwowanego ciała, a jej długość równa odległości od niego daje prędkość orbity kołowej.</p>
     <div id="presetGrid" class="grid"></div>
     <div class="field"><label>Mnożnik masy</label><div class="row"><input id="massMult" type="number" value="1" min="0.0001" step="any"></div></div>
     <label class="switch"><span>Orbita kołowa wokół obserwowanego ciała</span><input id="circular" type="checkbox"></label>
@@ -187,7 +186,7 @@
   </section>
 
   <section data-pane="cat" class="pane">
-    <input id="catSearch" type="search" placeholder="Szukaj gwiazdy lub planety…" spellcheck="false">
+    <input id="catSearch" type="search" placeholder="Szukaj…" title="Szukaj gwiazdy lub planety" spellcheck="false">
     <div class="seg" id="catFilter"><button data-f="all" class="active">Wszystkie</button><button data-f="star">Gwiazdy</button><button data-f="planet">Planety</button><button data-f="exotic">Dziwne</button><button data-f="bh" title="Czarne dziury">Dziury</button><button data-f="small" title="Planetoidy, komety i obiekty Pasa Kuipera">Małe</button><button data-f="probe">Sondy</button></div>
     <div id="catList"></div>
     <div id="catDetail"></div>
@@ -196,30 +195,26 @@
   <section data-pane="scen" class="pane">
     <h4>Moje scenariusze</h4>
     <div class="myscen-new">
-      <input id="myScenName" type="text" maxlength="60" placeholder="Nazwa, np. Ziemia z dwoma księżycami">
+      <input id="myScenName" type="text" maxlength="60" placeholder="Nazwa">
       <textarea id="myScenDesc" rows="2" maxlength="300" placeholder="Opis (opcjonalnie)"></textarea>
       <button id="myScenSave" class="primary">Zapisz obecny stan jako scenariusz</button>
-      <p class="hint">Zapisuje wszystkie obiekty, ich prędkości, datę, prędkość czasu i ustawienie kamery. Zbuduj układ w zakładce Dodaj albo Katalog i zapisz go tutaj.</p>
     </div>
     <div id="myScenList"></div>
     <div class="chips"><button id="myScenImport" class="ghost">Wczytaj scenariusz z pliku…</button></div>
     <input id="myScenFile" type="file" accept=".json,application/json" hidden>
     <h4>Gotowe scenariusze</h4>
-    <p class="hint">Każdy scenariusz startuje od dzisiejszego układu. Wrócisz do poprzedniego stanu przez Ctrl+Z.</p>
     <div id="scenList"></div>
   </section>
 
   <section data-pane="trip" class="pane">
-    <p class="hint">Wybierz cel. Autopilot obróci kamerę, rozpędzi się i wyhamuje przy celu. Prędkość zmieniasz suwakiem albo klawiszami 1–9. Kółkiem oddalasz kamerę od statku i widzisz trajektorię, myszą się rozglądasz. W/S/A/D przejmuje stery.</p>
-    <input id="tripSearch" type="search" placeholder="Szukaj gwiazdy, galaktyki, gromady…" spellcheck="false">
-    <div class="seg" id="tripFilter"><button data-f="stars" class="active">Gwiazdy</button><button data-f="planets">Z planetami</button><button data-f="near16" title="Wszystkie gwiazdy i brązowe karły bliżej niż 16 parseków (52 lata świetlne)">Do 16 pc</button><button data-f="cosmic">Galaktyki i dalej</button></div>
+    <input id="tripSearch" type="search" placeholder="Szukaj…" title="Szukaj gwiazdy, galaktyki, gromady" spellcheck="false">
+    <div class="seg" id="tripFilter"><button data-f="stars" class="active" title="Gwiazdy">Gwiazdy</button><button data-f="planets" title="Układy z planetami">Z planetami</button><button data-f="near16" title="Wszystkie gwiazdy i brązowe karły bliżej niż 16 parseków (52 lata świetlne)">Do 16 pc</button><button data-f="cosmic" title="Galaktyki, gromady i dalej">Galaktyki</button></div>
     <div id="tripList"></div>
     <div id="tripDetail"></div>
     <h4>Prędkość podróży</h4>
     <div class="trip-speed"><input type="range" id="tripSpeed" min="0" max="26" step="0.01" title="Prędkość autopilota (skala logarytmiczna)"><span id="tripSpeedVal" class="dim"></span></div>
     <div class="chips" id="tripPresets"></div>
     <h4>Skala widoku</h4>
-    <p class="hint">Kamera oddala się wokół Słońca. Kółko myszy też oddala bez ograniczeń, coraz szybciej w miarę oddalania.</p>
     <div class="chips" id="scaleBtns"></div>
   </section>
 
@@ -267,7 +262,6 @@
     <label class="switch"><span>Zdjęcia satelitarne i rzeźba terenu z internetu</span><input id="optTiles" type="checkbox" checked></label>
     <div class="field"><label>Źródło zdjęć</label>
       <select id="tileProvider"><option value="esri" selected>Esri World Imagery (najostrzejsze, do ~0,5 m)</option><option value="eox">Sentinel-2 cloudless (10 m, bez chmur)</option></select></div>
-    <p class="hint">Przy zbliżeniu do Ziemi aplikacja dociąga kafelki zdjęć satelitarnych i wysokości terenu (AWS Terrain Tiles) i zapisuje je na dysku, więc drugie odwiedziny działają szybciej. Na powierzchni staniesz przyciskiem z ludzikiem na górnym pasku albo prawym klikiem na Ziemi.</p>
     <h4>Tekstury</h4>
     <div id="hdBox">
       <p class="hint" id="hdStatus">Wbudowane: 2K–8K. Możesz dobrać tekstury 8K planet z Solar System Scope.</p>
@@ -335,7 +329,7 @@
   <div class="wh-top"><b id="whTitle">Na powierzchni Ziemi</b><span id="whPlace" class="dim"></span><button id="whDrive" class="ghost" style="display:none" title="Wsiądź do łazika Perseverance w tym miejscu">Łazik</button><button id="whExit" class="ghost">Wróć do orbity (Esc)</button></div>
   <div class="wh-row">
     <select id="whPlaces" title="Przenieś się w znane miejsce"></select>
-    <input id="whCoords" type="text" placeholder="szer., dł. np. 52.2297, 21.0122" title="Wpisz współrzędne i naciśnij Enter">
+    <input id="whCoords" type="text" placeholder="52.2297, 21.0122" title="Wpisz współrzędne i naciśnij Enter">
   </div>
   <div class="wh-row"><span id="whInfo"></span></div>
   <div class="wh-row"><input id="whAlt" type="range" min="0" max="1000" step="1" title="Wysokość nad terenem"><span id="whAltVal"></span></div>
@@ -390,7 +384,6 @@
       </section>
       <section id="setWarpSection" data-st="time">
         <h4>Przyciski prędkości czasu</h4>
-        <p class="hint">Przyciski pod suwakiem prędkości. Dodaj własne wartości (od 1 s do 10 000 lat na sekundę) albo usuń niepotrzebne.</p>
         <div id="setWarpList" class="preset-list"></div>
         <div class="preset-add">
           <input id="setWarpNum" type="number" min="0" step="any" placeholder="np. 250">
@@ -406,7 +399,6 @@
         <label class="switch"><span>Nazwy gwiazdozbiorów</span><input id="setConstNames" type="checkbox"></label>
         <div class="srow"><span>Jasność linii gwiazdozbiorów <b id="setConstOpVal"></b></span><input id="setConstOp" type="range" min="0.1" max="1" step="0.05"></div>
         <label class="switch"><span>Planety i księżyce na niebie jako punkty światła</span><input id="setSkyPlanets" type="checkbox"></label>
-        <p class="hint">Planety świecą w swoich prawdziwych miejscach i z prawdziwą jasnością, także gdy stoisz na powierzchni innego ciała. Gwiazdozbiory zmieniają kształt, gdy odlatujesz do innej gwiazdy.</p>
       </section>
       <section data-st="cam">
         <h4>Kamera</h4>
@@ -416,7 +408,7 @@
         <label class="switch"><span>Odwróć kierunek zoomu</span><input id="setInvert" type="checkbox"></label>
       </section>
       <section data-st="keys">
-        <div class="keys-head"><input id="keySearch" type="text" placeholder="Szukaj akcji lub klawisza…"><span class="dim">Kliknij pole i naciśnij nowy klawisz. Esc anuluje, Backspace czyści.</span></div>
+        <div class="keys-head"><input id="keySearch" type="text" placeholder="Szukaj…"><span class="dim">Kliknij pole i naciśnij nowy klawisz. Esc anuluje, Backspace czyści.</span></div>
         <div id="keyList"></div>
       </section>
     </div>
