@@ -141,9 +141,9 @@ function spiral(o) {
   for (let i = 0; i < o.n * 0.16; i++) {
     const a = gauss(R) * o.radius * (o.bar || 0.05) * 0.5, b = gauss(R) * o.radius * 0.035, z = gauss(R) * o.radius * 0.03;
     const ca = Math.cos(o.barAngle || 0), sa = Math.sin(o.barAngle || 0);
-    put(a * ca - b * sa, a * sa + b * ca, z, old, 0.9 + R() * 0.4, o.radius * 0.012);
+    put(a * ca - b * sa, a * sa + b * ca, z, old, 0.62 + R() * 0.3, o.radius * 0.012); // toned down: the centre no longer burns out
   }
-  for (let i = 0; i < o.n * 0.06; i++) { const r = Math.abs(gauss(R)) * o.radius * 0.06, t = R() * 2 * Math.PI, ph = Math.acos(2 * R() - 1); put(r * Math.sin(ph) * Math.cos(t), r * Math.sin(ph) * Math.sin(t), r * Math.cos(ph) * 0.7, old, 1.3, o.radius * 0.01); }
+  for (let i = 0; i < o.n * 0.06; i++) { const r = Math.abs(gauss(R)) * o.radius * 0.06, t = R() * 2 * Math.PI, ph = Math.acos(2 * R() - 1); put(r * Math.sin(ph) * Math.cos(t), r * Math.sin(ph) * Math.sin(t), r * Math.cos(ph) * 0.7, old, 0.9, o.radius * 0.01); }
   // disk: old stars smoothly, young stars along the arms
   for (let i = 0; i < o.n * 0.62; i++) {
     const r = Math.min(o.radius * 1.1, -rd * Math.log(1 - R() * 0.995) + o.radius * 0.04);
@@ -525,6 +525,51 @@ function tail(L, R, o) {
   }
 }
 // one galaxy of a given morphological type; r in light years
+// Laniakea as in the Tully et al. (2014) map: streams of galaxies (white flow lines) running down the valleys of the
+// gravity field into the Great Attractor, dense knots at the real member clusters, and the faint orange watershed
+// boundary beyond which galaxies flow elsewhere. Points come in the simulation's three.js frame (ly) around the
+// attractor, so the group is not turned on the sky.
+function laniakea(o) {
+  const R = rnd(o.seed), L = [], D = [];
+  const nodes = o.nodes; // [x, y, z, weight] relative to the centre, three.js frame, ly
+  const pull = (x, y, z) => { // flow direction: summed pull of the knots, softened
+    let vx = 0, vy = 0, vz = 0;
+    for (const [nx, ny, nz, w] of nodes) { const dx = nx - x, dy = ny - y, dz = nz - z, d2 = dx * dx + dy * dy + dz * dz + (o.radius * 0.06) ** 2, k = w / Math.pow(d2, 0.9); vx += dx * k; vy += dy * k; vz += dz * k; }
+    const l = Math.hypot(vx, vy, vz) || 1; return [vx / l, vy / l, vz / l];
+  };
+  // an irregular watershed: radius by direction from a few low harmonics
+  const waves = Array.from({ length: 7 }, () => { const u = 2 * R() - 1, t = R() * 6.283, q = Math.sqrt(1 - u * u); return [q * Math.cos(t), u, q * Math.sin(t), 0.08 + R() * 0.12]; });
+  const edge = (x, y, z) => { const l = Math.hypot(x, y, z) || 1; let r = 1; for (const [a, b, c, k] of waves) r += k * Math.sin(3 * (a * x + b * y + c * z) / l + k * 20); return o.radius * r; };
+  const sc = o.axes;
+  const inside = (x, y, z) => Math.hypot(x / sc[0], y / sc[1], z / sc[2]) < edge(x / sc[0], y / sc[1], z / sc[2]);
+  const white = [0.92, 0.95, 1.0], blue = [0.7, 0.82, 1.0], warm = [1.0, 0.86, 0.68];
+  // flow lines
+  for (let s = 0; s < o.lines; s++) {
+    let x, y, z, tries = 0;
+    do { const u = 2 * R() - 1, t = R() * 6.283, q = Math.sqrt(1 - u * u), r = o.radius * Math.cbrt(R()) * 1.3; x = q * Math.cos(t) * r * sc[0]; y = u * r * sc[1]; z = q * Math.sin(t) * r * sc[2]; } while (!inside(x, y, z) && ++tries < 30);
+    const step = o.radius * 0.012, k0 = 0.5 + R() * 0.5;
+    for (let i = 0; i < 260; i++) {
+      const [vx, vy, vz] = pull(x, y, z);
+      x += vx * step; y += vy * step; z += vz * step;
+      let nearest = Infinity; for (const [nx, ny, nz] of nodes) nearest = Math.min(nearest, Math.hypot(nx - x, ny - y, nz - z));
+      if (nearest < o.radius * 0.03) break;
+      const c = i % 3 ? white : blue, sp = o.radius * 0.0025;
+      L.push(x + gauss(R) * sp, y + gauss(R) * sp, z + gauss(R) * sp, c[0] * 0.7 * k0, c[1] * 0.7 * k0, c[2] * 0.7 * k0, o.radius * 0.0045);
+    }
+  }
+  // galaxies gathered in the knots (clusters) and along the streams
+  for (const [nx, ny, nz, w, r] of nodes) {
+    const m = Math.round(o.knot * Math.sqrt(w));
+    for (let i = 0; i < m; i++) { const rr = (r || o.radius * 0.02) * Math.abs(gauss(R)), p = sphPoint(R, rr); const c = R() < 0.6 ? warm : white; L.push(nx + p[0], ny + p[1], nz + p[2], c[0] * 0.55, c[1] * 0.55, c[2] * 0.55, o.radius * 0.005); }
+  }
+  // the watershed: a faint orange skin
+  for (let i = 0; i < o.skin; i++) {
+    const u = 2 * R() - 1, t = R() * 6.283, q = Math.sqrt(1 - u * u), d = [q * Math.cos(t), u, q * Math.sin(t)];
+    const r = edge(d[0], d[1], d[2]);
+    L.push(d[0] * r * sc[0], d[1] * r * sc[1], d[2] * r * sc[2], 1.0 * 0.3, 0.55 * 0.3, 0.22 * 0.3, o.radius * 0.006);
+  }
+  return { stars: L, dust: D };
+}
 function galaxyOfType(type, seed, r, n) {
   const R = rnd(seed), ph = R() * 6.28, hand = R() < 0.5 ? 1 : -1, dg = Math.PI / 180;
   switch (type) {
@@ -854,6 +899,12 @@ export function buildCosmos(labelsEl, onLabelClick) {
     j0313: [() => quasar({ seed: 764, n: 16000, radius: 30000 }), 50, 0],
     earendel: [() => earlyGalaxy({ seed: 620, n: 9000, radius: 3000, clumps: 6, star: true }), 70, 120],
   };
+  { // Laniakea around the Great Attractor, with its real member clusters as knots
+    const lan = COSMIC.find((c) => c[0] === 'laniakea'), c0 = cosmicPos(lan), rel = (id, w, r) => { const c = COSMIC.find((x) => x[0] === id); if (!c) return null; const p = cosmicPos(c); return [(p[0] - c0[0]) / LY, (p[2] - c0[2]) / LY, -(p[1] - c0[1]) / LY, w, r]; };
+    const nodes = [rel('norma', 6, 1.2e7), rel('centaurus', 3, 9e6), rel('hydra', 2.5, 8e6), rel('virgo', 2.2, 7e6), rel('fornax', 1, 4e6), rel('pavo2', 1.6, 6e6), rel('hydracen', 1.5, 1.5e7), rel('pavoindus', 1.4, 1.5e7),
+      [-c0[0] / LY, -c0[2] / LY, c0[1] / LY, 0.5, 2e6]].filter(Boolean); // the Local Group, at the far edge
+    SPEC.laniakea = [() => laniakea({ seed: 2014, radius: 2.6e8, axes: [1.15, 0.8, 1.0], nodes, lines: 900, knot: 1400, skin: 16000 }), 0, 0, true];
+  }
   for (const c of COSMIC) {
     if (SPEC[c[0]]) continue;
     const sp = EXTRA.specs[c[0]] || (c[5] === 'cluster' && !['virgo', 'fornax', 'coma', 'shapley'].includes(c[0]) ? { kind: 'cluster', rich: Math.min(3, Math.max(1, c[6] / 3e6)) } : null);
@@ -870,7 +921,7 @@ export function buildCosmos(labelsEl, onLabelClick) {
     let ext = 0, ps = 0; const n = gal.stars.length / 7;
     for (let i = 0; i < gal.stars.length; i += 7 * 37) { ext = Math.max(ext, Math.hypot(gal.stars[i], gal.stars[i + 1], gal.stars[i + 2])); ps += gal.stars[i + 6]; }
     Object.assign(g.userData, { n, nd: gal.dust.length / 7, ps: ps / Math.ceil(n / 37), ext });
-    skyOrient(g, s.c, s.spec[1], s.spec[2]);
+    if (!s.spec[3]) skyOrient(g, s.c, s.spec[1], s.spec[2]); // spec[3]: points are already in the sim frame
     g.userData.q0 = g.quaternion.clone();
     g.visible = false; root.add(g); s.g = g;
   };
@@ -1008,6 +1059,10 @@ export function buildCosmos(labelsEl, onLabelClick) {
       else if (s.g) s.g.visible = false;
     }
     if (want) buildShow(want);
+    // close to a galaxy, the superclusters and the web around it step back so the galaxy itself stands out
+    let nearGal = Infinity;
+    for (const s of shows) if (!s.big && !s.clu && !s.neb && s.a > 0.01) nearGal = Math.min(nearGal, s.dist / s.size);
+    const backdrop = 0.12 + 0.88 * ss(4, 80, nearGal);
     // with hundreds of objects, keep at most ~60 built: free the ones far out of sight (rebuilt if you come back)
     if (frameN++ % 30 === 0) {
       const built = shows.filter((s) => s.g);
@@ -1021,7 +1076,7 @@ export function buildCosmos(labelsEl, onLabelClick) {
     if (!root.visible) { for (const l of labels) if (l.vis !== false) { l.el.style.display = 'none'; l.vis = false; } return { D, sky: 1 }; }
     const at = (obj, km) => { obj.position.set(km[0] - origin[0], km[2] - origin[2], -(km[1] - origin[1])); };
     for (const [name, g] of Object.entries(layers)) {
-      const a = vis[name] ?? vis.lg;
+      const a = (vis[name] ?? vis.lg) * (['web', 'gal', 'mid', 'galmid'].includes(name) ? backdrop : 1);
       g.visible = a > 0.002;
       if (!g.visible) continue;
       at(g, g.userData.pos || [0, 0, 0]);
@@ -1054,7 +1109,7 @@ export function buildCosmos(labelsEl, onLabelClick) {
       g.children[0].geometry.setDrawRange(0, cnt);
       if (g.children[1]) g.children[1].geometry.setDrawRange(0, Math.ceil(g.userData.nd * frac));
       const sum = cnt * Math.min(1, Math.max(0.004, ppx * ppx)) * 0.5 * gain;
-      const k = s.big || s.clu ? 1 : Math.min(1, (3 + 0.05 * rpx * rpx) / Math.max(sum, 1e-9)); // a supercluster is spread out: no glare to limit
+      const k = s.big || s.clu ? backdrop : Math.min(1, (3 + 0.05 * rpx * rpx) / Math.max(sum, 1e-9)); // a supercluster is spread out: no glare to limit
       for (const o of g.children) { const u = o.material.uniforms; u.uAlpha.value = s.a * k * (o.material.blending === THREE.CustomBlending ? 1.6 : gain); u.uFocal.value = focalPx; u.uPR.value = pixelRatio; }
     }
     // labels
@@ -1089,7 +1144,7 @@ export function buildCosmos(labelsEl, onLabelClick) {
     }
     return { D, sky: 1 - ss(2500, 30000, D) };
   }
-  return { root, update, layers };
+  return { root, update, layers, shows };
 }
 
 // a word for the scale the camera is at
