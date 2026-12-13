@@ -57,7 +57,7 @@ function createWindow() {
     titleBarStyle: 'hidden',
     titleBarOverlay: { color: '#0a0d15', symbolColor: '#c9d3e3', height: 36 },
     show: false,
-    webPreferences: { contextIsolation: true, sandbox: true, preload: path.join(__dirname, 'preload.js') },
+    webPreferences: { contextIsolation: true, sandbox: true, preload: path.join(__dirname, 'preload.js'), webviewTag: true },
   });
   win.once('ready-to-show', () => {
     if (!ws || ws.maximized || !sb) win.maximize();
@@ -74,12 +74,22 @@ function createWindow() {
     cb({ requestHeaders: h });
   });
   win.webContents.setWindowOpenHandler(({ url }) => { if (/^https:\/\//.test(url)) shell.openExternal(url); return { action: 'deny' }; });
+  // the only <webview> is the ISS live camera: no preload, no Node, sandboxed, and only YouTube pages
+  win.webContents.on('will-attach-webview', (e, prefs, params) => {
+    delete prefs.preload; prefs.nodeIntegration = false; prefs.contextIsolation = true; prefs.sandbox = true;
+    if (!/^https:\/\/(www\.)?youtube(-nocookie)?\.com\//.test(params.src || '')) e.preventDefault();
+  });
   win.loadURL('solar://app/index.html');
   win.webContents.on('before-input-event', (e, input) => {
     if (input.type !== 'keyDown') return;
     if (input.key === 'F12') win.webContents.toggleDevTools();
   });
 }
+
+// links clicked inside the ISS camera open in the system browser
+app.on('web-contents-created', (_e, wc) => {
+  if (wc.getType() === 'webview') wc.setWindowOpenHandler(({ url }) => { if (/^https:\/\//.test(url)) shell.openExternal(url); return { action: 'deny' }; });
+});
 
 ipcMain.handle('hd:status', () => {
   try { return fs.readdirSync(HD_DIR()).filter((f) => !f.endsWith('.part')); } catch { return []; }

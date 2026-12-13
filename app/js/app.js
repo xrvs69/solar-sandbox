@@ -165,18 +165,45 @@ function fmtYearFar(t) { // a year far from now, in words: "rok 1,25 mln", "1,3 
   return y < 0 ? `${num}${u} lat p.n.e.` : `rok ${num}${u}`;
 }
 // user settings (persisted per viewer)
-const SET_DEFAULT = { constLines: false, constNames: true, constOpacity: 0.4, skyPlanets: true, trailLen: 600, orbitOpacity: 0.45, labelSize: 12, lineMode: 'body', lineColor: '#6cc7ff', fov: 50, accent: '#6cc7ff', mouseSens: 1, zoomSens: 1, invertZoom: false, uiScale: 1,
+const SET_DEFAULT = { constLines: false, constNames: true, constOpacity: 0.4, skyPlanets: true, trailLen: 600, orbitOpacity: 0.45, labelSize: 12, lineMode: 'body', lineColor: '#6cc7ff', fov: 50, mouseSens: 1, zoomSens: 1, invertZoom: false, uiScale: 1,
   // the speed buttons under the time slider (seconds of simulation per second), editable in Settings
   warpPresets: [1, 60, 3600, 86400, 604800, 2629800, 31557600, 315576000, 3155760000, 31557600000] };
 // colours of every window (Settings > Kolory okien); applied as the CSS design tokens in :root
-const THEME_DEFAULT = { bg: '#0b0f18', bgA: 0.8, blur: 16, line: '#a0b4dc', lineA: 0.13, rad: 12, text: '#e6ebf3', dim: '#8e99ad', btn: '#ffffff', btnA: 0.045, field: '#000000', fieldA: 0.35 };
+const THEME_DEFAULT = { bg: '#0b0f18', bgA: 0.8, blur: 16, line: '#a0b4dc', lineA: 0.13, rad: 12, shadowA: 0.38, titleBg: '#0b0f18', titleA: 0.8,
+  text: '#e6ebf3', dim: '#8e99ad', head: '#8e99ad', hl: '#6cc7ff',
+  btn: '#ffffff', btnA: 0.045, btnLine: '#a0b4dc', btnLineA: 0.13, btnText: '#e6ebf3', btnHover: '#6cc7ff', btnOn: '#6cc7ff', btnOnText: '#ffffff', primary: '#6cc7ff', danger: '#ff7a6a',
+  field: '#000000', fieldA: 0.35, fieldLine: '#a0b4dc', fieldLineA: 0.13, fieldText: '#e6ebf3', focus: '#6cc7ff',
+  rangeFill: '#6cc7ff', rangeThumb: '#e8f4ff', switchOn: '#6cc7ff', tabOn: '#6cc7ff', tabText: '#8e99ad', sel: '#6cc7ff', play: '#6cc7ff',
+  lbl: '#e9eff9', lblFocus: '#6cc7ff', tipBg: '#101521', tipText: '#e6ebf3' };
+// one accent colour fills all the highlight slots of a preset
+const accentSet = (c) => ({ hl: c, btnHover: c, btnOn: c, primary: c, focus: c, rangeFill: c, switchOn: c, tabOn: c, sel: c, play: c, lblFocus: c });
+// Settings > Kolory okien: every colour on its own row, grouped [group, key, label, kind (c colour, a share 0-1, px), min, max, step]
+const THEME_ROWS = [
+  ['Okna i panele', 'bg', 'Tło okien', 'c'], ['Okna i panele', 'bgA', 'Krycie tła', 'a', 0.3, 1, 0.01], ['Okna i panele', 'blur', 'Rozmycie pod oknem', 'px', 0, 30, 1],
+  ['Okna i panele', 'line', 'Ramka', 'c'], ['Okna i panele', 'lineA', 'Widoczność ramki', 'a', 0, 0.6, 0.01], ['Okna i panele', 'rad', 'Zaokrąglenie rogów', 'px', 0, 20, 1],
+  ['Okna i panele', 'shadowA', 'Cień pod oknem', 'a', 0, 0.9, 0.01],
+  ['Górny pasek', 'titleBg', 'Tło górnego paska', 'c'], ['Górny pasek', 'titleA', 'Krycie górnego paska', 'a', 0, 1, 0.01],
+  ['Tekst', 'text', 'Tekst', 'c'], ['Tekst', 'dim', 'Tekst drugorzędny', 'c'], ['Tekst', 'head', 'Nagłówki sekcji', 'c'], ['Tekst', 'hl', 'Wartości i wyróżnienia', 'c'],
+  ['Przyciski', 'btn', 'Tło przycisków', 'c'], ['Przyciski', 'btnA', 'Krycie przycisków', 'a', 0, 0.4, 0.005], ['Przyciski', 'btnLine', 'Ramka przycisków', 'c'],
+  ['Przyciski', 'btnLineA', 'Widoczność ramki przycisków', 'a', 0, 0.8, 0.01], ['Przyciski', 'btnText', 'Tekst przycisków', 'c'], ['Przyciski', 'btnHover', 'Podświetlenie pod myszą', 'c'],
+  ['Przyciski', 'btnOn', 'Przycisk włączony', 'c'], ['Przyciski', 'btnOnText', 'Tekst przycisku włączonego', 'c'], ['Przyciski', 'primary', 'Przycisk główny', 'c'], ['Przyciski', 'danger', 'Usuwanie i ostrzeżenia', 'c'],
+  ['Pola tekstowe', 'field', 'Tło pól', 'c'], ['Pola tekstowe', 'fieldA', 'Krycie pól', 'a', 0, 1, 0.01], ['Pola tekstowe', 'fieldLine', 'Ramka pól', 'c'],
+  ['Pola tekstowe', 'fieldLineA', 'Widoczność ramki pól', 'a', 0, 0.8, 0.01], ['Pola tekstowe', 'fieldText', 'Tekst w polach', 'c'], ['Pola tekstowe', 'focus', 'Ramka pola w edycji', 'c'],
+  ['Suwaki i przełączniki', 'rangeFill', 'Ścieżka suwaka', 'c'], ['Suwaki i przełączniki', 'rangeThumb', 'Gałka suwaka', 'c'], ['Suwaki i przełączniki', 'switchOn', 'Przełącznik włączony', 'c'],
+  ['Zakładki i listy', 'tabOn', 'Otwarta zakładka', 'c'], ['Zakładki i listy', 'tabText', 'Tekst zakładek', 'c'], ['Zakładki i listy', 'sel', 'Zaznaczony wiersz listy', 'c'],
+  ['Pasek czasu', 'play', 'Przycisk odtwarzania', 'c'],
+  ['Etykiety w scenie', 'lbl', 'Nazwy obiektów', 'c'], ['Etykiety w scenie', 'lblFocus', 'Nazwa wybranego obiektu', 'c'],
+  ['Podpowiedzi', 'tipBg', 'Tło podpowiedzi', 'c'], ['Podpowiedzi', 'tipText', 'Tekst podpowiedzi', 'c'],
+];
 const THEMES = [
-  ['Domyślny', { ...THEME_DEFAULT, accent: '#6cc7ff' }],
-  ['Grafit', { bg: '#16181c', bgA: 0.92, blur: 10, line: '#ffffff', lineA: 0.1, rad: 8, text: '#ececec', dim: '#9a9a9a', btn: '#ffffff', btnA: 0.06, field: '#000000', fieldA: 0.4, accent: '#f0a03c' }],
-  ['Głęboki kosmos', { bg: '#050814', bgA: 0.7, blur: 22, line: '#7c8cff', lineA: 0.22, rad: 14, text: '#e2e6ff', dim: '#8a90c0', btn: '#8c96ff', btnA: 0.08, field: '#000010', fieldA: 0.45, accent: '#9d8cff' }],
-  ['Wysoki kontrast', { bg: '#000000', bgA: 1, blur: 0, line: '#ffffff', lineA: 0.45, rad: 6, text: '#ffffff', dim: '#c8c8c8', btn: '#ffffff', btnA: 0.1, field: '#000000', fieldA: 1, accent: '#ffd400' }],
+  ['Domyślny', { ...THEME_DEFAULT }],
+  ['Grafit', { bg: '#16181c', bgA: 0.92, blur: 10, line: '#ffffff', lineA: 0.1, rad: 8, titleBg: '#16181c', titleA: 0.95, text: '#ececec', dim: '#9a9a9a', head: '#9a9a9a', btn: '#ffffff', btnA: 0.06, btnLine: '#ffffff', btnLineA: 0.1, btnText: '#ececec', field: '#000000', fieldA: 0.4, fieldLine: '#ffffff', fieldLineA: 0.1, fieldText: '#ececec', tabText: '#9a9a9a', tipBg: '#1c1e23', tipText: '#ececec', ...accentSet('#f0a03c') }],
+  ['Głęboki kosmos', { bg: '#050814', bgA: 0.7, blur: 22, line: '#7c8cff', lineA: 0.22, rad: 14, titleBg: '#050814', titleA: 0.7, text: '#e2e6ff', dim: '#8a90c0', head: '#a0a8ff', btn: '#8c96ff', btnA: 0.08, btnLine: '#7c8cff', btnLineA: 0.22, btnText: '#e2e6ff', field: '#000010', fieldA: 0.45, fieldLine: '#7c8cff', fieldLineA: 0.22, fieldText: '#e2e6ff', tabText: '#8a90c0', tipBg: '#0a0e24', tipText: '#e2e6ff', ...accentSet('#9d8cff') }],
+  ['Wysoki kontrast', { bg: '#000000', bgA: 1, blur: 0, line: '#ffffff', lineA: 0.45, rad: 6, titleBg: '#000000', titleA: 1, text: '#ffffff', dim: '#c8c8c8', head: '#ffffff', btn: '#ffffff', btnA: 0.1, btnLine: '#ffffff', btnLineA: 0.45, btnText: '#ffffff', field: '#000000', fieldA: 1, fieldLine: '#ffffff', fieldLineA: 0.45, fieldText: '#ffffff', tabText: '#c8c8c8', lbl: '#ffffff', tipBg: '#000000', tipText: '#ffffff', ...accentSet('#ffd400'), btnOnText: '#000000' }],
 ];
 const SET = Object.assign({}, SET_DEFAULT, loadPref('solar.settings', {}) || {});
+if (SET.accent && SET.accent !== '#6cc7ff' && !SET.theme?.hl) SET.theme = { ...(SET.theme || {}), ...accentSet(SET.accent) }; // the old single accent colour
+delete SET.accent;
 SET.theme = Object.assign({}, THEME_DEFAULT, SET.theme || {});
 function saveSettings() { savePref('solar.settings', SET); }
 const styleOf = (b) => b.style || (b.style = {});
@@ -1148,7 +1175,7 @@ const KEY_DO = {
   jumpF: () => jump(86400), jumpB: () => jump(-86400), jumpFY: () => jump(31557600), jumpBY: () => jump(-31557600), now: () => nowReset(),
   focus: () => { if (free) toggleFree(); setFocus(focus); }, follow: () => $('followBtn').click(),
   freeFly: () => { if (walk) exitWalk(); if (drive) exitDrive(true); toggleFree(); }, ship: () => toggleShip(), walk: () => actClick('walk'),
-  drive: () => { if (drive) exitDrive(false); else $('driveBtn').click(); }, lockCam: () => actClick('lock'), issCam: () => $('camBtn').click(),
+  drive: () => { if (drive) exitDrive(false); else $('driveBtn').click(); }, lockCam: () => actClick('lock'), issCam: () => startIssCam(),
   orbits: () => toggleOpt('orbits', 'optOrbits', 'Orbity'), trails: () => toggleOpt('trails', 'optTrails', 'Ślady'), labels: () => toggleOpt('labels', 'optLabels', 'Etykiety'),
   grid: () => toggleOpt('grid', 'optGrid', 'Siatka grawitacji'), predict: () => toggleOpt('predict', 'optPredict', 'Przewidywanie toru'),
   hz: () => toggleOpt('hz', 'optHZ', 'Strefy życia'), hill: () => toggleOpt('hill', 'optHill', 'Sfera Hilla i granica Roche\'a'), vectors: () => toggleOpt('vectors', 'optVectors', 'Wektory prędkości i grawitacji'),
@@ -2409,22 +2436,112 @@ $('planetsBtn').onclick = () => addPlanets(focus);
 
 // ---- live camera of the ISS: NASA's "Space Station Views" stream in a floating window that can be dragged and resized
 const ISS_PLAYLIST = 'PL2aBZuCeDwlQMf6xMgQAUAY_nbHAgW5jz'; // nasa.gov/live > Space Station Views
+// Why the old window stayed blank: YouTube's player refuses to run inside a page whose own address is not a web
+// address (our app is solar://app), whatever Referer header is sent (error 153, "player configuration"). In the
+// app the stream now runs in a <webview>, a page of its own with an https referrer; in a browser it stays an iframe.
+const ISS_SOURCES = [
+  ['Kamery ISS (NASA)', `https://www.youtube.com/embed/videoseries?list=${ISS_PLAYLIST}&autoplay=1&mute=1&rel=0&modestbranding=1`, `https://www.youtube.com/playlist?list=${ISS_PLAYLIST}`],
+  ['Kanał NASA na żywo', 'https://www.youtube.com/embed/live_stream?channel=UCLA_DiR1FfKNvjuUpBHmylQ&autoplay=1&mute=1&rel=0', 'https://www.youtube.com/@NASA/streams'],
+];
+let issSrc = 0;
 const camWin = document.createElement('div');
 camWin.id = 'camWin'; camWin.className = 'panel';
 camWin.innerHTML = `<div class="cw-head"><span class="cw-live">NA ŻYWO</span><b>Kamera ISS</b><span class="dim">NASA</span>
   <button class="icon-btn" data-c="ext" title="Otwórz w przeglądarce">${icon('ext')}</button><button class="icon-btn" data-c="close" title="Zamknij">${icon('close')}</button></div>
   <div class="cw-video"></div>
+  <div class="cw-src chips"></div>
   <div class="cw-foot dim">Widok z kamer na zewnątrz stacji. Gdy ISS jest po nocnej stronie Ziemi, obraz jest ciemny; przy braku łączności NASA pokazuje planszę.</div>`;
 document.body.appendChild(camWin);
 camWin.addEventListener('pointerdown', (e) => e.stopPropagation());
-function openIssCam() {
-  const v = camWin.querySelector('.cw-video');
-  if (!v.firstChild) v.innerHTML = `<iframe src="https://www.youtube-nocookie.com/embed/videoseries?list=${ISS_PLAYLIST}&autoplay=1&mute=1&rel=0&modestbranding=1" allow="autoplay; encrypted-media; picture-in-picture; fullscreen" allowfullscreen referrerpolicy="strict-origin-when-cross-origin" title="ISS na żywo"></iframe>`;
+function loadIssStream() {
+  const v = camWin.querySelector('.cw-video'), url = ISS_SOURCES[issSrc][1];
+  v.innerHTML = '';
+  if (IS_ELECTRON) {
+    const w = document.createElement('webview');
+    w.setAttribute('src', url); w.setAttribute('httpreferrer', 'https://www.youtube.com/'); w.setAttribute('partition', 'persist:isscam');
+    w.addEventListener('did-fail-load', (e) => { if (e.isMainFrame && e.errorCode !== -3) issStreamError(`Nie udało się wczytać transmisji (${e.errorDescription || e.errorCode}).`); });
+    v.appendChild(w);
+  } else {
+    v.innerHTML = `<iframe src="${url}" allow="autoplay; encrypted-media; picture-in-picture; fullscreen" allowfullscreen referrerpolicy="strict-origin-when-cross-origin" title="ISS na żywo"></iframe>`;
+  }
+  camWin.querySelectorAll('.cw-src button').forEach((b, i) => b.classList.toggle('on', i === issSrc));
+}
+function issStreamError(msg) {
+  const v = camWin.querySelector('.cw-video'), d = document.createElement('div'); d.className = 'cw-err';
+  d.innerHTML = `<b></b><span>Spróbuj drugiego źródła poniżej albo otwórz transmisję w przeglądarce.</span>`; d.firstChild.textContent = msg; v.appendChild(d);
+}
+ISS_SOURCES.forEach(([name], i) => { const b = document.createElement('button'); b.textContent = name; b.onclick = () => { issSrc = i; loadIssStream(); }; camWin.querySelector('.cw-src').appendChild(b); });
+function openIssCam(fromXY) {
+  if (!camWin.querySelector('.cw-video').firstChild) loadIssStream();
   camWin.classList.add('show');
+  if (fromXY) { // grow out of the camera on the station
+    const r = camWin.getBoundingClientRect();
+    camWin.style.transformOrigin = `${fromXY[0] - r.left}px ${fromXY[1] - r.top}px`;
+    camWin.classList.remove('pop'); void camWin.offsetWidth; camWin.classList.add('pop');
+  }
+}
+// ---- the trip to the camera: fly to the ISS, show the HD camera on its truss, swing round to it, open the stream
+let issSeq = null;
+function issBody() { return sim.bodies.find((b) => b.def?.probe === 'iss'); }
+function issCamModel(b) {
+  const v = b.vis; if (!v?.mesh) return null;
+  if (v.issCam) return v.issCam;
+  const g = new THREE.Group();
+  const white = new THREE.MeshStandardMaterial({ color: 0xe4e6ea, roughness: 0.45, metalness: 0.25 }), dark = new THREE.MeshStandardMaterial({ color: 0x15171b, roughness: 0.25, metalness: 0.7 });
+  const box = new THREE.Mesh(new THREE.BoxGeometry(1, 0.62, 0.72), white); g.add(box);
+  const hood = new THREE.Mesh(new THREE.CylinderGeometry(0.26, 0.3, 0.42, 32), dark); hood.rotation.z = -Math.PI / 2; hood.position.x = 0.7; g.add(hood);
+  const glass = new THREE.Mesh(new THREE.CircleGeometry(0.2, 32), new THREE.MeshStandardMaterial({ color: 0x1d3f66, roughness: 0.05, metalness: 0.9, emissive: 0x0a1a2c })); glass.rotation.y = Math.PI / 2; glass.position.x = 0.915; g.add(glass);
+  const mount = new THREE.Mesh(new THREE.CylinderGeometry(0.09, 0.12, 0.6, 16), dark); mount.position.y = -0.6; g.add(mount);
+  const base = new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.08, 0.5), white); base.position.y = -0.92; g.add(base);
+  const led = new THREE.Mesh(new THREE.SphereGeometry(0.06, 12, 8), new THREE.MeshBasicMaterial({ color: 0xff2a2a })); led.position.set(0.25, 0.34, 0.24); g.add(led);
+  g.userData.led = led;
+  // on top of the station, a little off centre, lens toward the Earth
+  v.mesh.updateWorldMatrix(true, true);
+  const bb = new THREE.Box3().setFromObject(v.mesh), c = bb.getCenter(new THREE.Vector3()), sz = bb.getSize(new THREE.Vector3());
+  const ws = v.mesh.getWorldScale(new THREE.Vector3()).x || 1;
+  const top = new THREE.Vector3(c.x + sz.x * 0.08, bb.max.y + b.radius * 0.03, c.z + sz.z * 0.05);
+  v.mesh.add(g); g.position.copy(v.mesh.worldToLocal(top)); g.scale.setScalar(b.radius * 0.08 / ws); // a little larger than the real one (~1 m) so it can be seen
+  const earth = bodyById('earth');
+  if (earth) { const d = sub(sim.pos(earth.index), sim.pos(b.index)); const wDir = new THREE.Vector3(d[0], d[2], -d[1]).normalize(); const q = v.mesh.getWorldQuaternion(new THREE.Quaternion()).invert(); g.quaternion.setFromUnitVectors(new THREE.Vector3(1, 0, 0), wDir.applyQuaternion(q)); }
+  v.issCam = g;
+  return g;
+}
+function startIssCam() {
+  const b = issBody(); if (!b) { toast('W symulacji nie ma ISS: przywróć prawdziwy Układ Słoneczny'); return; }
+  if (walk) exitWalk(); if (drive) exitDrive(true); if (free) toggleFree();
+  if (focus !== b) setFocus(b);
+  cam.distT = b.radius * 6;
+  issSeq = { b, phase: 'fly', t: performance.now() };
+}
+const _ic = new THREE.Vector3();
+function updateIssCamSeq() {
+  const b = issBody(), g = b?.vis?.issCam;
+  if (g) g.userData.led.visible = performance.now() % 1000 < 520;
+  if (!issSeq) return;
+  const s = issSeq, now = performance.now();
+  if (!sim.bodies.includes(s.b) || focus !== s.b) { issSeq = null; return; }
+  if (s.phase === 'fly' && ((!transition && Math.abs(cam.dist - cam.distT) < cam.distT * 0.05) || now - s.t > 9000)) {
+    const m = issCamModel(s.b); if (!m) { issSeq = null; openIssCam(); return; }
+    // swing round so that the camera faces us, slightly from above, then close in
+    m.getWorldPosition(_ic).sub(s.b.vis.group.position);
+    const lens = new THREE.Vector3(1, 0, 0).applyQuaternion(m.getWorldQuaternion(new THREE.Quaternion()));
+    const dir = _ic.clone().normalize().multiplyScalar(0.6).add(lens.multiplyScalar(0.8)).add(new THREE.Vector3(0, 0.25, 0)).normalize();
+    const az = Math.atan2(dir.z, dir.x), wrap = (a) => a - 2 * Math.PI * Math.round(a / (2 * Math.PI));
+    cam.azT = cam.az + wrap(az - cam.az); cam.elT = Math.asin(THREE.MathUtils.clamp(dir.y, -0.95, 0.95));
+    cam.distT = s.b.radius * 1.7;
+    toast('Kamera HD na kratownicy ISS: łączę z transmisją NASA');
+    s.phase = 'show'; s.t = now;
+  } else if (s.phase === 'show' && now - s.t > 2600) {
+    const m = s.b.vis?.issCam;
+    let xy = null;
+    if (m) { m.getWorldPosition(_ic).project(camera); xy = [(_ic.x + 1) / 2 * window.innerWidth, (1 - _ic.y) / 2 * window.innerHeight]; }
+    openIssCam(xy);
+    issSeq = null;
+  }
 }
 function closeIssCam() { camWin.classList.remove('show'); camWin.querySelector('.cw-video').innerHTML = ''; } // stop the stream
 camWin.querySelector('[data-c=close]').onclick = closeIssCam;
-camWin.querySelector('[data-c=ext]').onclick = () => window.open(`https://www.youtube.com/playlist?list=${ISS_PLAYLIST}`, '_blank');
+camWin.querySelector('[data-c=ext]').onclick = () => window.open(ISS_SOURCES[issSrc][2], '_blank');
 { // drag by the header
   const hd = camWin.querySelector('.cw-head');
   hd.addEventListener('pointerdown', (e) => {
@@ -2435,7 +2552,7 @@ camWin.querySelector('[data-c=ext]').onclick = () => window.open(`https://www.yo
     hd.onpointerup = () => { hd.onpointermove = hd.onpointerup = null; };
   });
 }
-$('camBtn').onclick = openIssCam;
+$('camBtn').onclick = startIssCam;
 { const orig = updateInfo; updateInfo = function () { orig(); $('camBtn').style.display = focus?.def?.probe === 'iss' ? '' : 'none'; }; }
 
 // ---- the side panel slides out to the right edge and back (button on its left edge, remembered between runs)
@@ -2801,7 +2918,7 @@ function srcLum(b) {
   if (b.star) return (sim.rad[i] / 695700) ** 2 * ((b.def.teff || 5772) / 5772) ** 4;
   if (b.blackHole) {
     const m = sim.gm[i] / M_SUN_GM;
-    return L_EDD * m * ((b.def.agn ?? (b.def.fx === 'quasar' ? 0.3 : 1e-6)) + Math.min(4, b._flare || 0) * 0.5);
+    return L_EDD * m * ((b.def.agn ?? (b.def.fx === 'quasar' ? 0.3 : 1e-9)) + Math.min(4, b._flare || 0) * 0.5);
   }
   return 0;
 }
@@ -3052,7 +3169,11 @@ function updateVisuals(frame, dtReal, tSec) {
       v.sunVis = sv;
       v.glow.material.opacity = (0.04 + 0.96 * sv * sv) * v.glowFar;
     } else if (b.blackHole) {
-      if (v.disk) v.disk.material.uniforms.uTime.value = tSec;
+      if (v.disk) { // the disk glows only while matter falls in: a quiet, isolated hole is black (only lensing shows)
+        const ed = (b.def.agn ?? (b.def.fx === 'quasar' ? 0.3 : 0)) + Math.min(4, b._flare || 0) * 0.5;
+        const act = ed > 0 ? THREE.MathUtils.clamp((Math.log10(ed) + 5) / 3, 0, 1) : 0;
+        v.disk.material.uniforms.uTime.value = tSec; v.disk.material.uniforms.uAct.value = act; v.disk.visible = act > 0.003;
+      }
       if (b._flare || v.flare) { // accretion flare of a tidal disruption event: hot inner flow, super-Eddington
         if (!v.flare) { v.flare = new THREE.Sprite(new THREE.SpriteMaterial({ map: glowTexture(), color: new THREE.Color(3.2, 2.6, 2.2), blending: THREE.AdditiveBlending, transparent: true, depthWrite: false })); v.group.add(v.flare); }
         const fl = b._flare || 0, s = Math.max((b.capR || R * 50) * (1.2 + 0.6 * Math.min(1, fl)), camDistB * 0.015 * Math.min(1, fl * 3));
@@ -3709,7 +3830,7 @@ function loop(now) {
       updateBelts();
       updateGrid();
       drawDebris();
-      updateFlashes(dtReal); updateFx(dtReal); updatePulses(); updateSounds();
+      updateFlashes(dtReal); updateFx(dtReal); updatePulses(); updateSounds(); updateIssCamSeq();
       updateSelectionUI();
       updateTools(dtReal);
     }
@@ -3887,10 +4008,6 @@ $('stLabel').onchange = (e) => { styleOf(focus).label = e.target.checked; };
 // ---------------------------------------------------------------- global settings
 function applySettings() {
   camera.fov = SET.fov; camera.updateProjectionMatrix();
-  document.documentElement.style.setProperty('--accent', SET.accent);
-  const r = parseInt(SET.accent.slice(1, 3), 16), g = parseInt(SET.accent.slice(3, 5), 16), b = parseInt(SET.accent.slice(5, 7), 16);
-  document.documentElement.style.setProperty('--accent-2', `rgba(${r},${g},${b},0.16)`);
-  document.documentElement.style.setProperty('--accent-rgb', `${r},${g},${b}`);
   document.documentElement.style.setProperty('--label-size', SET.labelSize + 'px');
   applyTheme();
   document.body.style.zoom = SET.uiScale;
@@ -3901,12 +4018,8 @@ function applySettings() {
   document.querySelectorAll('#setLineMode button').forEach((b) => b.classList.toggle('active', b.dataset.v === SET.lineMode));
   if (!document.querySelector('#settingsOverlay .color-btn.open')) {
     colorButton($('setLineColor'), SET.lineColor, (c) => { SET.lineColor = c; SET.lineMode = 'single'; commit(); });
-    colorButton($('setAccent'), SET.accent, (c) => { SET.accent = c; commit(); });
-    for (const [id, k] of [['thBg', 'bg'], ['thLine', 'line'], ['thText', 'text'], ['thDim', 'dim'], ['thBtn', 'btn'], ['thField', 'field']])
-      colorButton($(id), SET.theme[k], (c) => { SET.theme[k] = c || THEME_DEFAULT[k]; commit(); });
   }
-  const T = SET.theme, pc = (x) => Math.round(x * 100) + '%';
-  t('thBgAVal', pc(T.bgA)); t('thBlurVal', T.blur + ' px'); t('thLineAVal', pc(T.lineA)); t('thRadVal', T.rad + ' px'); t('thBtnAVal', pc(T.btnA)); t('thFieldAVal', pc(T.fieldA));
+  for (const [, k, , kind] of THEME_ROWS) if (kind !== 'c') { const el = $('thv_' + k); if (el) el.textContent = kind === 'px' ? SET.theme[k] + ' px' : Math.round(SET.theme[k] * 100) + '%'; }
 }
 function commit() { saveSettings(); applySettings(); }
 const rgba = (hex, a) => { const h = (hex || '#000000').replace('#', ''); const n = parseInt(h.length === 3 ? h.replace(/./g, '$&$&') : h.slice(0, 6), 16); return `rgba(${n >> 16 & 255}, ${n >> 8 & 255}, ${n & 255}, ${+a.toFixed(3)})`; };
@@ -3918,6 +4031,35 @@ function applyTheme() {
   set('--bg-2', rgba(T.btn, T.btnA)); set('--bg-3', rgba(T.btn, Math.min(1, T.btnA * 1.9)));
   set('--field', rgba(T.field, T.fieldA));
   set('--radius', T.rad + 'px'); set('--r-md', Math.round(T.rad * 0.67) + 'px'); set('--r-sm', Math.round(T.rad * 0.5) + 'px');
+  const rgb = (hex) => rgba(hex, 1).slice(5, -4); // "r, g, b"
+  set('--accent', T.hl); set('--accent-2', rgba(T.btnHover, 0.16)); set('--accent-rgb', rgb(T.rangeFill));
+  set('--shadow-a', T.shadowA); set('--title-bg', rgba(T.titleBg, T.titleA)); set('--head', T.head);
+  set('--btn-line', rgba(T.btnLine, T.btnLineA)); set('--btn-text', T.btnText); set('--btn-hover', rgba(T.btnHover, 0.16));
+  set('--btn-on', rgba(T.btnOn, 0.2)); set('--btn-on-line', rgba(T.btnOn, 0.75)); set('--btn-on-text', T.btnOnText);
+  set('--primary-rgb', rgb(T.primary)); set('--danger', T.danger); set('--danger-rgb', rgb(T.danger));
+  set('--field-line', rgba(T.fieldLine, T.fieldLineA)); set('--field-text', T.fieldText); set('--focus', T.focus);
+  set('--range-rgb', rgb(T.rangeFill)); set('--range-thumb', T.rangeThumb); set('--switch-rgb', rgb(T.switchOn));
+  set('--tab-on', T.tabOn); set('--tab-on-2', rgba(T.tabOn, 0.16)); set('--tab-text', T.tabText); set('--sel', rgba(T.sel, 0.18)); set('--sel-line', rgba(T.sel, 0.7));
+  set('--play-rgb', rgb(T.play)); set('--lbl', T.lbl); set('--lbl-focus', T.lblFocus); set('--tip-bg', rgba(T.tipBg, 0.96)); set('--tip-text', T.tipText);
+}
+// rows of the colour page, built once from THEME_ROWS
+function buildThemeRows() {
+  const box = $('themeRows'); box.innerHTML = '';
+  let g = null;
+  for (const [grp, k, label, kind, min, max, step] of THEME_ROWS) {
+    if (grp !== g) { g = grp; const h = document.createElement('h4'); h.textContent = grp; box.appendChild(h); }
+    const row = document.createElement('div'); row.className = 'srow';
+    if (kind === 'c') {
+      row.innerHTML = `<span></span><div></div>`; row.firstChild.textContent = label;
+      colorButton(row.lastChild, SET.theme[k], (c) => { SET.theme[k] = c || THEME_DEFAULT[k]; commit(); });
+    } else {
+      row.innerHTML = `<span></span><input type="range" min="${min}" max="${max}" step="${step}">`;
+      row.firstChild.textContent = label + ' '; const b = document.createElement('b'); b.id = 'thv_' + k; row.firstChild.appendChild(b);
+      const inp = row.lastChild; inp.id = 'thr_' + k; inp.value = SET.theme[k];
+      inp.oninput = () => { SET.theme[k] = +inp.value; commit(); };
+    }
+    box.appendChild(row);
+  }
 }
 // settings tabs
 function setTab(name) {
@@ -3928,15 +4070,13 @@ function setTab(name) {
 }
 document.querySelectorAll('#setTabs button').forEach((b) => { b.onclick = () => setTab(b.dataset.st); });
 setTab('view');
-for (const [k, id] of [['bgA', 'thBgA'], ['blur', 'thBlur'], ['lineA', 'thLineA'], ['rad', 'thRad'], ['btnA', 'thBtnA'], ['fieldA', 'thFieldA']])
-  $(id).oninput = (e) => { SET.theme[k] = +e.target.value; commit(); };
-function syncThemeSliders() { const T = SET.theme; $('thBgA').value = T.bgA; $('thBlur').value = T.blur; $('thLineA').value = T.lineA; $('thRad').value = T.rad; $('thBtnA').value = T.btnA; $('thFieldA').value = T.fieldA; }
+function syncThemeSliders() { buildThemeRows(); applySettings(); }
 for (const [name, th] of THEMES) {
   const b = document.createElement('button'); b.textContent = name;
-  b.onclick = () => { const { accent, ...rest } = th; SET.theme = { ...THEME_DEFAULT, ...rest }; SET.accent = accent; syncThemeSliders(); commit(); };
+  b.onclick = () => { SET.theme = { ...THEME_DEFAULT, ...th }; commit(); syncThemeSliders(); };
   $('setThemePresets').appendChild(b);
 }
-$('thReset').onclick = () => { SET.theme = { ...THEME_DEFAULT }; SET.accent = SET_DEFAULT.accent; syncThemeSliders(); commit(); };
+$('thReset').onclick = () => { SET.theme = { ...THEME_DEFAULT }; commit(); syncThemeSliders(); };
 function openSettings() {
   $('setTrail').value = SET.trailLen; $('setOrbit').value = SET.orbitOpacity; $('setLabel').value = SET.labelSize;
   $('setUi').value = SET.uiScale; $('setFov').value = SET.fov; $('setSens').value = SET.mouseSens; $('setZoom').value = SET.zoomSens ?? 1; $('setInvert').checked = SET.invertZoom;
@@ -3990,7 +4130,7 @@ $('setSkyPlanets').onchange = (e) => { SET.skyPlanets = e.target.checked; commit
 bindRange('setConstOp', 'constOpacity');
 document.querySelectorAll('#setLineMode button').forEach((b) => { b.onclick = () => { SET.lineMode = b.dataset.v; commit(); }; });
 // resets only the open tab
-const RESET_KEYS = { view: ['trailLen', 'orbitOpacity', 'lineMode', 'lineColor', 'constLines', 'constNames', 'constOpacity', 'skyPlanets'], ui: ['labelSize', 'uiScale'], theme: ['accent'], time: ['warpPresets'], cam: ['fov', 'mouseSens', 'zoomSens', 'invertZoom'], keys: ['binds'] };
+const RESET_KEYS = { view: ['trailLen', 'orbitOpacity', 'lineMode', 'lineColor', 'constLines', 'constNames', 'constOpacity', 'skyPlanets'], ui: ['labelSize', 'uiScale'], theme: [], time: ['warpPresets'], cam: ['fov', 'mouseSens', 'zoomSens', 'invertZoom'], keys: ['binds'] };
 $('setReset').onclick = () => {
   const tab = $('setReset').dataset.st || 'view';
   for (const k of RESET_KEYS[tab]) SET[k] = Array.isArray(SET_DEFAULT[k]) ? [...SET_DEFAULT[k]] : SET_DEFAULT[k];

@@ -21,7 +21,7 @@ export const ACTIONS = [
   { id: 'walk', g: 'Kamera i tryby', label: 'Chodzenie po planecie', def: ['KeyM'] },
   { id: 'drive', g: 'Kamera i tryby', label: 'Jazda łazikiem', def: [] },
   { id: 'lockCam', g: 'Kamera i tryby', label: 'Blokada kamery', def: [] },
-  { id: 'issCam', g: 'Kamera i tryby', label: 'Kamera na żywo (ISS)', def: [] },
+  { id: 'issCam', g: 'Kamera i tryby', label: 'Kamera na żywo (ISS)', def: ['Shift+KeyC'] },
   // movement (held)
   { id: 'mvFwd', g: 'Ruch: chodzenie, jazda, lot', label: 'Naprzód / ciąg', def: ['KeyW', 'ArrowUp'], ctx: 'move' },
   { id: 'mvBack', g: 'Ruch: chodzenie, jazda, lot', label: 'Wstecz', def: ['KeyS', 'ArrowDown'], ctx: 'move' },

@@ -141,8 +141,12 @@ export function beltData(kind, count) {
   const el = new Float32Array(count * 4), an = new Float32Array(count * 4), col = new Float32Array(count * 3);
   for (let k = 0; k < count; k++) {
     let a, e, inc, node = R() * 360, peri = R() * 360, M = R() * 360, c = [0.62, 0.56, 0.5], size = 0.6 + R() * 0.9;
-    if (kind === 'main') {
-      do { a = 2.1 + R() * 1.2; } while ([2.502, 2.825, 2.958, 3.279].some((g) => Math.abs(a - g) < 0.018) || (a > 3.0 && R() < 0.4));
+    if (kind === 'main' && R() < 0.04) { // Hildas: 3:2 resonance with Jupiter (resonant angle 3 lambda_J - 2 lambda - varpi librates about 0), a triangle with corners at L3, L4, L5
+      a = 3.970 + (R() - 0.5) * 0.04; e = 0.08 + R() * 0.22; inc = rayleigh(R, 8);
+      const lam = R() * 360, varpi = 3 * JUP_L0 - 2 * lam + (R() - 0.5) * 40;
+      peri = varpi - node; M = lam - varpi; c = [0.6, 0.5, 0.42];
+    } else if (kind === 'main') {
+      do { a = 2.1 + R() * 1.2; } while ([2.502, 2.825, 2.958, 3.279].some((g) => Math.abs(a - g) < 0.03) || (a > 3.0 && R() < 0.4));
       e = Math.min(0.3, rayleigh(R, 0.09)); inc = rayleigh(R, 7);
       const t = R(); c = a < 2.5 && t < 0.5 ? [0.75, 0.66, 0.55] : [0.5, 0.48, 0.46];
     } else if (kind === 'trojan') {

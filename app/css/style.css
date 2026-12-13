@@ -801,3 +801,50 @@ body.hide-ui #rightToggle { display: none; }
 .key-cap.listen { border-color: var(--accent); color: var(--accent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 22%, transparent); }
 .key-reset { width: 28px; height: 28px; min-width: 0; padding: 0; }
 .key-reset .ico { width: 14px; height: 14px; }
+
+/* v0.23.1 colours: every part of the UI has its own colour (Settings > Kolory okien, applyTheme sets these) */
+:root { --shadow-a: .38; --title-bg: var(--bg); --head: var(--dim); --btn-line: var(--line); --btn-text: var(--text); --btn-hover: var(--accent-2);
+  --btn-on: rgba(108,199,255,.2); --btn-on-line: rgba(108,199,255,.75); --btn-on-text: #fff; --primary-rgb: 108,199,255; --danger: #ff7a6a; --danger-rgb: 255,122,106;
+  --field-line: var(--line); --field-text: var(--text); --focus: var(--accent); --range-rgb: 108,199,255; --range-thumb: #e8f4ff; --switch-rgb: 108,199,255;
+  --tab-on: var(--accent); --tab-on-2: var(--accent-2); --tab-text: var(--dim); --sel: var(--accent-2); --sel-line: var(--accent); --play-rgb: 108,199,255;
+  --lbl: #e9eff9; --lbl-focus: var(--accent); --tip-bg: rgba(16,21,33,.96); --tip-text: var(--text); }
+.panel { box-shadow: 0 12px 40px rgba(0, 0, 0, var(--shadow-a)), inset 0 1px 0 rgba(255, 255, 255, .03); }
+#titlebar { background: var(--title-bg); }
+h4 { color: var(--head); }
+button { border-color: var(--btn-line); color: var(--btn-text); }
+button:hover { background: var(--btn-hover); }
+button.active, button.on { background: var(--btn-on); border-color: var(--btn-on-line); color: var(--btn-on-text); }
+button.primary { background: linear-gradient(180deg, rgba(var(--primary-rgb), .28), rgba(var(--primary-rgb), .14)); border-color: rgba(var(--primary-rgb), .5); }
+button.primary:hover { background: linear-gradient(180deg, rgba(var(--primary-rgb), .36), rgba(var(--primary-rgb), .2)); border-color: rgba(var(--primary-rgb), .75); }
+button.danger, button.act.danger { color: var(--danger); }
+button.danger:hover { background: rgba(var(--danger-rgb), .18); border-color: rgba(var(--danger-rgb), .5); }
+input, select, textarea { border-color: var(--field-line); color: var(--field-text); }
+input:focus, select:focus, textarea:focus { border-color: var(--focus); }
+input[type=range] { border: 0; }
+input[type=range]::-webkit-slider-runnable-track { background: linear-gradient(90deg, rgba(var(--range-rgb), .55), rgba(var(--range-rgb), .15)); }
+.live input[type=range]::-webkit-slider-runnable-track, .live.abs input[type=range]::-webkit-slider-runnable-track { background: linear-gradient(90deg, rgba(var(--range-rgb), .55), rgba(var(--range-rgb), .15)); }
+input[type=range]::-webkit-slider-thumb { background: var(--range-thumb); box-shadow: 0 0 0 3px rgba(var(--range-rgb), .25); }
+input[type=range]:hover::-webkit-slider-thumb { box-shadow: 0 0 0 4px rgba(var(--range-rgb), .3); }
+label.switch input:checked { background: rgba(var(--switch-rgb), .45); border-color: rgba(var(--switch-rgb), .8); }
+input[type=checkbox] { accent-color: rgb(var(--switch-rgb)); }
+.itabs button { color: var(--tab-text); }
+.itabs button.active { background: linear-gradient(180deg, transparent, var(--tab-on-2)); }
+.itabs button.active .ico { color: var(--tab-on); stroke: var(--tab-on); }
+.itabs button.active::after { background: var(--tab-on); }
+#bodyList li.sel, .cat-row.active { background: var(--sel); border-color: var(--sel-line); }
+.tctl .play { background: rgba(var(--play-rgb), .2); border-color: rgba(var(--play-rgb), .55); box-shadow: 0 0 0 4px rgba(var(--play-rgb), .06); }
+.tctl .play:hover { background: rgba(var(--play-rgb), .3); border-color: rgba(var(--play-rgb), .8); }
+.label { color: var(--lbl); }
+.label.focus span { color: var(--lbl-focus); }
+#tip { background: var(--tip-bg); color: var(--tip-text); }
+#themeRows h4:first-child { margin-top: var(--s4); }
+
+/* ISS camera: stream in a webview, source chips, error note, growing out of the camera on the station */
+.cw-video webview { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; }
+.cw-src { display: flex; gap: var(--s2); padding: var(--s2) var(--s3) 0; }
+.cw-src button { flex: 1 1 0; height: var(--h-sm); min-height: 0; padding: 0 var(--s2); font-size: var(--fs-sm); }
+.cw-err { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: var(--s2); padding: var(--s4); text-align: center; background: rgba(0,0,0,.82); font-size: var(--fs-sm); }
+.cw-err span { color: var(--dim); }
+@keyframes camPop { from { transform: scale(.04); opacity: 0; } 60% { opacity: 1; } to { transform: scale(1); opacity: 1; } }
+#camWin.pop { animation: camPop .55s cubic-bezier(.2, .8, .2, 1); }
+#themeRows .srow { grid-template-columns: 220px 1fr; }
