@@ -216,7 +216,24 @@ echo.
 echo       Ta wersja Node.js nie wspolpracuje ze starym electron-packager.
 echo       Probuje nowszego electron-packager 20 - pobierze sie automatycznie...
 call npx --yes @electron/packager@20.3.1 . "Solar Sandbox" --platform=win32 --arch=x64 --out=dist --overwrite --no-asar --icon=build/icon.ico "--ignore=^/dist" "--ignore=^/tools" "--ignore=^/build" "--ignore=^/node_modules" "--ignore=\.zip$" "--ignore=\.bat$"
-if not exist "%BUILDDIR%\dist\Solar Sandbox-win32-x64\Solar Sandbox.exe" goto buildfail
+if exist "%BUILDDIR%\dist\Solar Sandbox-win32-x64\Solar Sandbox.exe" goto built
+rem ostatnia droga, bez electron-packager: gotowy Electron z node_modules + pliki programu
+rem (packager potrafi pasc na brakujacym pliku w swojej instalacji, np. po antywirusie lub zepsutej pamieci npm)
+echo.
+echo       Skladam aplikacje bez electron-packager, z gotowego Electrona...
+set "OUT=%BUILDDIR%\dist\Solar Sandbox-win32-x64"
+if not exist "%BUILDDIR%\node_modules\electron\dist\electron.exe" goto buildfail
+if exist "%BUILDDIR%\dist" rmdir /s /q "%BUILDDIR%\dist" >nul 2>&1
+robocopy "%BUILDDIR%\node_modules\electron\dist" "%OUT%" /E /NFL /NDL /NJH /NJS /NP >nul
+if errorlevel 8 goto buildfail
+ren "%OUT%\electron.exe" "Solar Sandbox.exe"
+if exist "%OUT%\resources\default_app.asar" del /f /q "%OUT%\resources\default_app.asar" >nul 2>&1
+robocopy "%BUILDDIR%" "%OUT%\resources\app" package.json main.js preload.js /NFL /NDL /NJH /NJS /NP >nul
+if errorlevel 8 goto buildfail
+robocopy "%BUILDDIR%\app" "%OUT%\resources\app\app" /E /NFL /NDL /NJH /NJS /NP >nul
+if errorlevel 8 goto buildfail
+if exist "%BUILDDIR%\build\icon.ico" copy /y "%BUILDDIR%\build\icon.ico" "%OUT%\icon.ico" >nul
+if not exist "%OUT%\Solar Sandbox.exe" goto buildfail
 :built
 cd /d "%~dp0"
 set "APPDIR=%BUILDDIR%\dist\Solar Sandbox-win32-x64"
@@ -281,7 +298,7 @@ if errorlevel 8 goto destfail
 if not exist "%DEST%\Solar Sandbox.exe" goto destfail
 powershell -NoProfile -ExecutionPolicy Bypass -Command "Get-ChildItem -LiteralPath $env:DEST -Recurse -File | Unblock-File -ErrorAction SilentlyContinue" >nul 2>&1
 echo   [7] Tworze skroty na pulpicie i w menu Start...
-powershell -NoProfile -ExecutionPolicy Bypass -Command "$exe = Join-Path $env:DEST 'Solar Sandbox.exe'; $sh = New-Object -ComObject WScript.Shell; foreach ($dir in @([Environment]::GetFolderPath('Desktop'), [Environment]::GetFolderPath('Programs'))) { $l = $sh.CreateShortcut((Join-Path $dir 'Solar Sandbox.lnk')); $l.TargetPath = $exe; $l.WorkingDirectory = $env:DEST; $l.IconLocation = $exe + ',0'; $l.Description = 'Solar Sandbox - symulator Ukladu Slonecznego'; $l.Save() }"
+powershell -NoProfile -ExecutionPolicy Bypass -Command "$exe = Join-Path $env:DEST 'Solar Sandbox.exe'; $sh = New-Object -ComObject WScript.Shell; foreach ($dir in @([Environment]::GetFolderPath('Desktop'), [Environment]::GetFolderPath('Programs'))) { $l = $sh.CreateShortcut((Join-Path $dir 'Solar Sandbox.lnk')); $l.TargetPath = $exe; $l.WorkingDirectory = $env:DEST; $ico = Join-Path $env:DEST 'icon.ico'; if (Test-Path $ico) { $l.IconLocation = $ico + ',0' } else { $l.IconLocation = $exe + ',0' }; $l.Description = 'Solar Sandbox - symulator Ukladu Slonecznego'; $l.Save() }"
 if errorlevel 1 echo       Nie udalo sie utworzyc skrotow - program i tak jest zainstalowany.
 cd /d "%~dp0"
 rmdir /s /q "%WORK%" >nul 2>&1

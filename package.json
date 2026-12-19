@@ -1,8 +1,9 @@
 {
   "name": "solar-sandbox",
   "productName": "Solar Sandbox",
-  "version": "0.24.0",
+  "version": "0.24.1",
   "description": "Symulator Uk\u0142adu S\u0142onecznego w skali 1:1",
+  "author": "Solar Sandbox",
   "main": "main.js",
   "scripts": {
     "start": "electron .",
